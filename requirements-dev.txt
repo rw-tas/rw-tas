@@ -1,0 +1,7 @@
+# Development, linting, type-checking, and testing dependencies ONLY.
+# The runtime RW-TAS Companion (`companion/`) uses Python stdlib + Tkinter with ZERO third-party dependencies.
+ruff>=0.11.0
+mypy>=1.15.0
+pytest>=8.3.0
+pytest-cov>=6.0.0
+vulture>=2.14

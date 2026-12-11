@@ -1,0 +1,325 @@
+"""Live end-to-end verification client for Phase 5 WebSocket JSON-RPC IPC."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+from companion.rwtas_client import RpcError, RwTasClient
+from companion.scripting import TasScriptContext
+
+
+def wait_for_match(client: RwTasClient, timeout_s: float = 40.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            st = client.get_state()
+            if st.get("inMatch"):
+                return st
+        except (RpcError, TimeoutError):
+            pass
+        time.sleep(0.25)
+    raise TimeoutError("Timed out waiting for RW match to finish loading")
+
+
+def wait_for_tick(client: RwTasClient, target_tick: int, timeout_s: float = 15.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        st = client.get_state()
+        if int(st.get("tick", 0)) >= target_tick:
+            return st
+        time.sleep(0.05)
+    raise TimeoutError(f"Timed out waiting for tick >= {target_tick}")
+
+
+def wait_for_seek_complete(client: RwTasClient, expected_tick: int, timeout_s: float = 20.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        st = client.get_state()
+        seeking = st.get("seeking") or {}
+        if not seeking.get("active") and int(st.get("tick", -1)) == expected_tick and st.get("paused"):
+            return st
+        time.sleep(0.05)
+    raise TimeoutError(f"Timed out waiting for exact seek completion at T{expected_tick} (last={client.get_state().get('tick')})")
+
+
+def wait_for_lint_complete(client: RwTasClient, timeout_s: float = 25.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        st = client.get_state()
+        lint = st.get("lint") or {}
+        if not lint.get("active") and lint.get("completed"):
+            return client.get_lint_report()
+        time.sleep(0.05)
+    raise TimeoutError(f"Timed out waiting for movie.verify completion (last={client.get_state().get('lint')})")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+
+    client = RwTasClient(host="127.0.0.1", port=args.port)
+    deadline = time.monotonic() + 25.0
+    last_err = None
+    while time.monotonic() < deadline:
+        try:
+            client.connect(timeout=1.0)
+            break
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.25)
+    if not client.connected:
+        print(f"FAIL: Could not connect to ws://127.0.0.1:{args.port}/ ({last_err})", file=sys.stderr)
+        return 1
+
+    try:
+        pong = client.ping()
+        assert pong.get("pong") is True, f"Unexpected ping: {pong}"
+
+        st = wait_for_match(client, timeout_s=30.0)
+        assert st.get("paused") is True, f"Expected startPaused=true, got: {st}"
+        print(f"[IPC] Match ready: map={st.get('mapName')} seed={st.get('seed')} arch={st.get('arch')} tick={st.get('tick')}")
+
+        # 1. Inspect live units & teams via Memory Watch
+        u_res = client.get_units(team=0)
+        units = u_res.get("units", [])
+        assert len(units) > 0, "Expected at least 1 player unit on Mission 1"
+        t_res = client.get_teams()
+        teams = t_res.get("teams", [])
+        assert len(teams) >= 2, f"Expected >= 2 teams, got {len(teams)}"
+        mobile = [u for u in units if not u.get("isBuilding")]
+        assert len(mobile) > 0, "Expected at least 1 mobile player unit"
+        first_unit = mobile[0]
+        print(f"[IPC] Memory Watch OK: {len(units)} player units, {len(teams)} teams, sample={first_unit['type']}#{first_unit['id']} hp={first_unit['hp']}/{first_unit['maxHp']}")
+
+        # 2. Start movie recording & inject scripted move commands via TasScriptContext (T5 and T62)
+        rec = client.start_recording()
+        assert rec.get("ok") is True
+        ctx = TasScriptContext(client=client, default_team=0)
+        ctx.move(5, [first_unit["id"]], float(first_unit["x"]) + 100.0, float(first_unit["y"]) + 40.0)
+        ctx.move(62, [first_unit["id"]], float(first_unit["x"]) + 140.0, float(first_unit["y"]) + 80.0)
+        added = ctx.flush()
+        assert added == 2, f"Expected 2 scripted commands added, got {added}"
+        client.set_movie_mode("PLAYBACK")
+
+        # 3. Step +60 ticks (auto-Greenzone captures T60), then +5 ticks (executes T62 move) -> T65
+        client.step(60)
+        wait_for_tick(client, 60)
+        client.step(5)
+        st65 = wait_for_tick(client, 65)
+        assert int(st65["tick"]) == 65, f"Expected tick 65, got {st65['tick']}"
+        gz_ticks = st65.get("greenzone", {}).get("ticks", [])
+        assert 60 in gz_ticks, f"Expected T60 in Greenzone ticks, got {gz_ticks}"
+        h65_a = client.call("hash.capture", {"includeDump": True})
+        print(f"[IPC] Stepped to T65: combinedSha256={h65_a['combinedSha256']} gzTicks={gz_ticks}")
+
+        # 4. Save slot 1 at T65, step to T75, reload slot 1 -> verify exact T65 hash match
+        s1 = client.save_slot(1)
+        assert s1.get("ok") is True and s1.get("tick") == 65
+        client.step(10)
+        wait_for_tick(client, 75)
+        l1 = client.load_slot(1)
+        assert l1.get("ok") is True and l1.get("tick") == 65
+        h65_b = client.capture_hash()
+        assert h65_a["combinedSha256"] == h65_b["combinedSha256"], "Slot 1 reload hash mismatch!"
+
+        # 5. Jump via Greenzone scrubber to T60, step +5 -> verify exact T65 hash match!
+        lgz = client.load_greenzone_tick(60)
+        assert lgz.get("ok") is True and lgz.get("tick") == 60
+        client.step(5)
+        wait_for_tick(client, 65)
+        h65_c = client.call("hash.capture", {"includeDump": True})
+        if h65_a["combinedSha256"] != h65_c["combinedSha256"]:
+            import difflib
+            a_lines = str(h65_a.get("plainTextDump", "")).splitlines()
+            c_lines = str(h65_c.get("plainTextDump", "")).splitlines()
+            diff = "\n".join(list(difflib.unified_diff(a_lines, c_lines, fromfile="h65_a", tofile="h65_c", n=12))[:80])
+            raise AssertionError(f"Greenzone T60 -> T65 replay hash mismatch!\n{diff}")
+
+        # 6. Phase 6 Exact-Tick Forward Seek (T65 -> T143, non-multiple of GZ interval 60)
+        s_fwd = client.seek_to_tick(143)
+        assert s_fwd.get("ok") is True
+        st143_a = wait_for_seek_complete(client, 143)
+        assert 120 in (st143_a.get("greenzone", {}).get("ticks") or []), f"Expected T120 in GZ: {st143_a.get('greenzone')}"
+        h143_a = client.capture_hash()
+
+        # 7. Phase 6 Exact-Tick Backward Seek (T143 -> T83): loads GZ T60, fast-forwards to exact T83, preserves T120!
+        s_back = client.seek_to_tick(83)
+        assert s_back.get("ok") is True and s_back.get("loadedSnapshotTick") == 60, f"Unexpected backward seek: {s_back}"
+        st83 = wait_for_seek_complete(client, 83)
+        assert int(st83["tick"]) == 83 and st83["paused"] is True
+        assert 120 in (st83.get("greenzone", {}).get("ticks") or []), "Backward seek must preserve valid future GZ T120!"
+
+        # 8. Phase 6 Exact-Tick Forward Seek using preserved GZ (T83 -> T143 via GZ T120) -> bit-exact hash!
+        s_fwd2 = client.seek_to_tick(143)
+        assert s_fwd2.get("ok") is True and s_fwd2.get("loadedSnapshotTick") == 120, f"Expected skip to GZ T120: {s_fwd2}"
+        wait_for_seek_complete(client, 143)
+        h143_b = client.capture_hash()
+        assert h143_a["combinedSha256"] == h143_b["combinedSha256"], (
+            f"Exact-tick seek T83 -> T143 hash mismatch!\n  a={h143_a}\n  b={h143_b}"
+        )
+
+        # 9. Phase 6 Timeline Edit + Auto-Resync: add command at T70 while at T143 -> invalidates T120 & re-seeks to T143!
+        edit_res = client.add_command(
+            {
+                "record": "cmd",
+                "tick": 70,
+                "team": 0,
+                "units": [first_unit["id"]],
+                "wp": {"type": "move", "x": float(first_unit["x"]) + 20.0, "y": float(first_unit["y"]) + 160.0},
+            },
+            auto_resync=True,
+        )
+        assert edit_res.get("ok") is True and int(edit_res.get("greenzoneInvalidated", 0)) >= 1, f"Expected GZ invalidation: {edit_res}"
+        wait_for_seek_complete(client, 143)
+        h143_edited = client.capture_hash()
+        assert h143_edited["combinedSha256"] != h143_a["combinedSha256"], "Edited T70 command did not alter T143 state!"
+
+        # 9b. Phase 10A Greenzone Preservation on movie.replaceAll:
+        # Currently at T143 with GZ containing T0, T60, T120.
+        mv_10a = client.get_movie()
+        cmds_10a = list(mv_10a.get("commands", []))
+        rep_same = client.replace_all_commands(cmds_10a, increment_rerecord=False, auto_resync=False)
+        assert int(rep_same.get("earliestEditedTick", 0)) == -1 and int(rep_same.get("greenzoneInvalidated", -1)) == 0, (
+            f"Identical replaceAll should invalidate nothing: {rep_same}"
+        )
+        gz_after_same = client.get_state().get("greenzone", {}).get("ticks", [])
+        assert 60 in gz_after_same and 120 in gz_after_same, f"Identical replaceAll lost GZ ticks: {gz_after_same}"
+
+        # Append a command at T130 -> diffTick=130, so T60 and T120 MUST both be preserved!
+        cmds_plus_130 = list(cmds_10a) + [
+            {
+                "record": "cmd",
+                "tick": 130,
+                "team": 0,
+                "units": [first_unit["id"]],
+                "wp": {"type": "move", "x": float(first_unit["x"]) + 30.0, "y": float(first_unit["y"]) + 170.0},
+            }
+        ]
+        rep_130 = client.replace_all_commands(cmds_plus_130, increment_rerecord=False, auto_resync=False)
+        assert int(rep_130.get("earliestEditedTick", -1)) == 130 and int(rep_130.get("greenzoneInvalidated", -1)) == 0, (
+            f"Expected diffTick=130 & 0 GZ invalidated (T120 <= T130): {rep_130}"
+        )
+        gz_after_130 = client.get_state().get("greenzone", {}).get("ticks", [])
+        assert 60 in gz_after_130 and 120 in gz_after_130, f"Edit at T130 should preserve T60 & T120: {gz_after_130}"
+        # Restore back to cmds_10a (removes T130 -> diffTick=130, still preserves T60 & T120)
+        client.replace_all_commands(cmds_10a, increment_rerecord=False, auto_resync=False)
+
+        # 10. Phase 9 + 10A Automated Optimizer Sweep with off-interval baseline_tick=65:
+        # prepare_baseline() pins exact Greenzone @T65 via savestate.captureGreenzone and every trial preserves T65!
+        from companion.optimizer import (
+            FloatRange,
+            TasOptimizer,
+            make_command_perturbation_builder,
+            obj_move_closer,
+        )
+
+        mv_now = client.get_movie()
+        opt_base_cmds = list(mv_now.get("commands", []))
+        target_x = float(first_unit["x"]) - 120.0
+        target_y = float(first_unit["y"]) + 280.0
+        opt = TasOptimizer(
+            client=client,
+            base_commands=opt_base_cmds,
+            baseline_tick=65,
+            eval_tick=160,
+            player_team=int(st.get("playerTeamId", 0)),
+        )
+        opt_res = opt.run_search(
+            strategy="coordinate_descent",
+            param_space=[
+                FloatRange("dx", -160.0, 160.0, step=80.0),
+                FloatRange("dy", -160.0, 160.0, step=80.0),
+            ],
+            builder=make_command_perturbation_builder(
+                command_index=len(opt_base_cmds) - 1,
+                tick_param=None,
+                dx_param="dx",
+                dy_param="dy",
+            ),
+            objective=obj_move_closer([int(first_unit["id"])], target_x, target_y),
+            max_trials=8,
+            max_rounds=2,
+            on_trial=lambda tr, best: print(
+                f"[IPC-OPT] Trial #{tr.trial_index}: score={tr.score:.2f} params={tr.params} ({tr.elapsed_ms:.0f} ms)"
+            ),
+        )
+        assert opt_res.best is not None and opt_res.baseline_score is not None, f"Optimizer failed: {opt_res}"
+        assert opt_res.best.score > opt_res.baseline_score, (
+            f"Optimizer did not improve on baseline: best={opt_res.best.score:.2f} <= base={opt_res.baseline_score:.2f}"
+        )
+        gz_after_opt = client.get_state().get("greenzone", {}).get("ticks", [])
+        assert 65 in gz_after_opt, f"Expected exact baseline T65 preserved in Greenzone after optimizer sweep: {gz_after_opt}"
+        opt.apply_result(opt_res.best, increment_rerecord=True, seek_to_eval=True)
+        h160_best = client.capture_hash()
+        # Re-seek to T160 directly from preserved exact baseline GZ @T65 to confirm 100% determinism
+        re_seek = client.seek_to_tick(160, force_reload=True, reload_before_tick=65)
+        assert int(re_seek.get("loadedSnapshotTick", -1)) == 65, f"Expected direct load from GZ @T65: {re_seek}"
+        wait_for_seek_complete(client, 160)
+        h160_best_verify = client.capture_hash()
+        assert h160_best["combinedSha256"] == h160_best_verify["combinedSha256"], (
+            f"Applied optimizer best hash mismatch: {h160_best} vs {h160_best_verify}"
+        )
+
+        # 11. Phase 8 Symbolic Unit ID Shift Repair & Movie Linter (Dry-Run -> One-Click Apply -> Re-Verify):
+        # Inject a command at T150 with shifted/missing actor ID 999999 carrying symbolic unitTag of first_unit.
+        unit_tag = first_unit.get("tag")
+        assert unit_tag, f"Expected symbolic tag on first_unit: {first_unit}"
+        client.add_command(
+            {
+                "record": "cmd",
+                "tick": 150,
+                "team": 0,
+                "units": [999999],
+                "unitTags": [unit_tag],
+                "wp": {"type": "move", "x": float(first_unit["x"]) + 10.0, "y": float(first_unit["y"]) + 10.0},
+            },
+            auto_resync=False,
+        )
+        ver_start = client.verify_movie(apply=False, verify_checkpoints=True, checkpoint_interval=60, end_tick=160)
+        assert ver_start.get("ok") is True
+        rpt1 = wait_for_lint_complete(client)
+        assert rpt1.get("completed") is True and rpt1.get("applied") is False, f"Unexpected dry-run report: {rpt1}"
+        assert int(rpt1.get("remappableCount", 0)) >= 1, f"Expected >= 1 remappable issue: {rpt1}"
+        matched_prop = [
+            iss for iss in (rpt1.get("issues") or [])
+            if iss.get("unitId") == 999999 and iss.get("proposedUnitId") == first_unit["id"]
+        ]
+        assert len(matched_prop) == 1, f"Expected symbolic remap 999999 -> {first_unit['id']}: {rpt1.get('issues')}"
+        assert matched_prop[0].get("matchReason") == "symbolic_tag", f"Unexpected matchReason: {matched_prop[0]}"
+
+        # Apply proposed remap & write fresh periodic SHA-256 checkpoints (T60, T120, T160)
+        app_res = client.apply_lint_report(apply_remaps=True, write_checkpoints=True, increment_rerecord=False)
+        assert app_res.get("ok") is True and int(app_res.get("remappedCommands", 0)) >= 1, f"Apply failed: {app_res}"
+        assert int(app_res.get("checkpointsWritten", 0)) >= 2, f"Expected >= 2 checkpoints written: {app_res}"
+        # Confirm movie now holds remapped ID at T150
+        mv_after_remap = client.get_movie()
+        t150_cmds = [c for c in (mv_after_remap.get("commands") or []) if int(c.get("tick", -1)) == 150]
+        assert t150_cmds and t150_cmds[0].get("units") == [first_unit["id"]], f"T150 not remapped: {t150_cmds}"
+
+        # Re-run dry-run verify -> 0 issues AND 0 checkpoint mismatches!
+        # First update checkpoints once after the remapped T150 command so T160 reflects remapped T150:
+        client.verify_movie(apply=True, verify_checkpoints=False, checkpoint_interval=60, write_checkpoints=True, end_tick=160)
+        wait_for_lint_complete(client)
+        client.verify_movie(apply=False, verify_checkpoints=True, checkpoint_interval=60, end_tick=160)
+        rpt2 = wait_for_lint_complete(client)
+        assert int(rpt2.get("issueCount", -1)) == 0, f"Expected 0 issues after remap: {rpt2.get('issues')}"
+        assert int(rpt2.get("checkpointMismatchCount", -1)) == 0, f"Expected 0 cp mismatches: {rpt2.get('checkpoints')}"
+        assert int(rpt2.get("checkpointCheckedCount", 0)) >= 2, f"Expected >= 2 verified checkpoints: {rpt2.get('checkpoints')}"
+
+        print(
+            f"[IPC] PASS: Live WebSocket IPC, Memory Watch, Scripting, Slot S/L, Exact-Tick Seek (T143/T83/T143), "
+            f"Edit Auto-Resync, Phase 10A Greenzone Preservation (@T65 pinned), Phase 9 Optimizer Sweep "
+            f"({opt_res.baseline_score:.1f} -> {opt_res.best.score:.1f}, trials={len(opt_res.trials)}, "
+            f"T160={h160_best['combinedSha256'][:12]}), & Phase 8 Lint/Remap (999999->{first_unit['id']} symbolic_tag, "
+            f"{rpt2.get('checkpointCheckedCount')} CPs verified) 100% bit-exact"
+        )
+        return 0
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

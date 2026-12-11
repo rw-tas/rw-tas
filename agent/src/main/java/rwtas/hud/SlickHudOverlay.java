@@ -1,0 +1,243 @@
+package rwtas.hud;
+
+import rwtas.bridge.EngineBridge;
+import rwtas.bridge.SlickGraphicsBridge;
+import rwtas.core.HookHealth;
+import rwtas.core.TasMode;
+import rwtas.core.TasRuntime;
+import rwtas.core.TickController;
+import rwtas.movie.MovieManager;
+import rwtas.movie.MovieMode;
+import rwtas.savestate.GreenzoneBuffer;
+import rwtas.savestate.SavestateManager;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Minimal, crisp Slick2D HUD overlay rendering Tick, IGT, Speed, Mode, Staged Commands,
+ * and hotkey hints without interfering with game rendering transforms or clipping.
+ */
+public final class SlickHudOverlay {
+
+    private static final int MODE_COMPACT = 0;
+    private static final int MODE_EXPANDED = 1;
+    private static final int MODE_HIDDEN = 2;
+
+    private final Object modeLock = new Object();
+    private volatile int displayMode = MODE_COMPACT;
+
+    private Object bgColor;
+    private Object textColor;
+    private Object dimTextColor;
+    private Object borderPausedColor;
+    private Object borderSlowmoColor;
+    private Object borderPlayColor;
+    private Object borderTurboColor;
+    private Object toastColor;
+    private Object warnBgColor;
+    private Object warnBorderColor;
+    private boolean colorsInit = false;
+
+    public void cycleDisplayMode() {
+        synchronized (modeLock) {
+            displayMode = (displayMode + 1) % 3;
+        }
+    }
+
+    public void render(Object slickGame, Object container, Object graphics, TasRuntime runtime) {
+        if (!runtime.getConfig().isEnabled() || runtime.isMultiplayerLocked()) {
+            return;
+        }
+        Object engine = EngineBridge.getEngineFromSlick(slickGame);
+        if (EngineBridge.isMultiplayer(engine)) {
+            runtime.disarmForMultiplayer();
+            return;
+        }
+        HookHealth health = runtime.getHookHealth();
+        if (health.hasWarnings()) {
+            health.logLoudWarningIfUnhealthy();
+            if (SlickGraphicsBridge.ensureInitialized(graphics)) {
+                ensureColors();
+                renderHealthWarningBanner(graphics, health);
+            }
+            if (!EngineBridge.isInTasEligibleMatch(engine)) {
+                return;
+            }
+        }
+        if (displayMode == MODE_HIDDEN) {
+            return;
+        }
+        if (!EngineBridge.isInTasEligibleMatch(engine)) {
+            return;
+        }
+        if (!SlickGraphicsBridge.ensureInitialized(graphics)) {
+            return;
+        }
+        ensureColors();
+
+        TickController clock = runtime.getTickController();
+        SavestateManager savestates = runtime.getSavestateManager();
+        MovieManager movieMgr = runtime.getMovieManager();
+        GreenzoneBuffer gz = savestates.getGreenzone();
+        TasMode mode = clock.getMode();
+        MovieMode movieMode = movieMgr.getMode();
+        int tick = EngineBridge.getTick(engine);
+        int igtMs = EngineBridge.getIgtMs(engine);
+        int staged = movieMgr.getStagedPlayerCommandCount(engine);
+        int seed = EngineBridge.getGlobalSeed(engine);
+        String toast = runtime.getActiveStatusToast();
+
+        String movieBadge = movieMode == MovieMode.OFF
+                ? "OFF"
+                : (movieMode.shortLabel() + " RR:" + movieMgr.getRerecordCount());
+        if (runtime.getReplayExporter().isExporting()) {
+            movieBadge = movieBadge + " [EXP .replay]";
+        }
+
+        String line1 = String.format(
+                Locale.ROOT,
+                "RW-TAS [%s]  Speed: %s  |  Tick: %d  |  IGT: %s  |  Movie: %s",
+                mode.name(),
+                clock.getSpeedLabel(),
+                Integer.valueOf(tick),
+                formatIgt(igtMs),
+                movieBadge);
+
+        double gzMb = gz.getTotalBytes() / (1024.0 * 1024.0);
+        String line2 = String.format(
+                Locale.ROOT,
+                "Staged: %d  |  MovieCmds: %d  |  Slots: %d/%d  |  GZ: %d (%.2f MB)  |  Seed: %d  |  RNG#: %d%s",
+                Integer.valueOf(staged),
+                Integer.valueOf(movieMgr.getMovieCommandCount()),
+                Integer.valueOf(savestates.getOccupiedSlotCount()),
+                Integer.valueOf(SavestateManager.SLOT_COUNT),
+                Integer.valueOf(gz.size()),
+                Double.valueOf(gzMb),
+                Integer.valueOf(seed),
+                Long.valueOf(runtime.getTasRng().getCallCount()),
+                EngineBridge.isVictory(engine) ? "  |  VICTORY" : (EngineBridge.isDefeat(engine) ? "  |  DEFEAT" : ""));
+
+        String line3 = "Keys: [F8/Pause] Pause  [.] +1  [,] +10  [/] +60  [[]/[]] Speed  [\\] Turbo  [F9] Hash  [F7] HUD";
+        String line4 = String.format(
+                Locale.ROOT,
+                "States: [Shift+F1-F6] Save  [F1-F6] Load  [Bksp] GZ  [Shift+Bksp] T0  |  Avg S/L: %.1f/%.1f ms",
+                Double.valueOf(savestates.getAvgSaveLatencyMs()),
+                Double.valueOf(savestates.getAvgLoadLatencyMs()));
+        String movieFileName = movieMgr.getMovieFile() != null ? movieMgr.getMovieFile().getName() : "(unsaved)";
+        String line5 = "Movie: [Shift+F10] Rec  [F10] Play/R+W  [F11] Save  [Shift+F11] Load  [F12] .replay  [Del] Clr  |  " + movieFileName;
+
+        boolean expanded = (displayMode == MODE_EXPANDED);
+        boolean hasToast = (toast != null);
+
+        float x = 12.0f;
+        float y = health.hasWarnings() ? 78.0f : 12.0f;
+        float width = expanded ? 770.0f : 680.0f;
+        int lineCount = 2 + (expanded ? 3 : 0) + (hasToast ? 1 : 0);
+        float height = 14.0f + lineCount * 18.0f;
+
+        SlickGraphicsBridge.pushAndReset(graphics);
+        try {
+            SlickGraphicsBridge.setColor(graphics, bgColor);
+            SlickGraphicsBridge.fillRect(graphics, x, y, width, height);
+
+            SlickGraphicsBridge.setColor(graphics, colorForMode(mode));
+            SlickGraphicsBridge.drawRect(graphics, x, y, width, height);
+
+            float textY = y + 8.0f;
+            SlickGraphicsBridge.setColor(graphics, textColor);
+            SlickGraphicsBridge.drawString(graphics, line1, x + 10.0f, textY);
+            textY += 18.0f;
+
+            SlickGraphicsBridge.setColor(graphics, dimTextColor);
+            SlickGraphicsBridge.drawString(graphics, line2, x + 10.0f, textY);
+            textY += 18.0f;
+
+            if (expanded) {
+                SlickGraphicsBridge.drawString(graphics, line3, x + 10.0f, textY);
+                textY += 18.0f;
+                SlickGraphicsBridge.drawString(graphics, line4, x + 10.0f, textY);
+                textY += 18.0f;
+                SlickGraphicsBridge.drawString(graphics, line5, x + 10.0f, textY);
+                textY += 18.0f;
+            }
+            if (hasToast) {
+                SlickGraphicsBridge.setColor(graphics, toastColor);
+                SlickGraphicsBridge.drawString(graphics, toast, x + 10.0f, textY);
+            }
+        } finally {
+            SlickGraphicsBridge.pop(graphics);
+        }
+    }
+
+    private void ensureColors() {
+        if (colorsInit) {
+            return;
+        }
+        bgColor = SlickGraphicsBridge.newColor(0.05f, 0.07f, 0.10f, 0.80f);
+        textColor = SlickGraphicsBridge.newColor(0.95f, 0.97f, 1.0f, 1.0f);
+        dimTextColor = SlickGraphicsBridge.newColor(0.75f, 0.82f, 0.90f, 1.0f);
+        borderPausedColor = SlickGraphicsBridge.newColor(1.0f, 0.68f, 0.15f, 0.95f);
+        borderSlowmoColor = SlickGraphicsBridge.newColor(0.20f, 0.85f, 1.0f, 0.95f);
+        borderPlayColor = SlickGraphicsBridge.newColor(0.25f, 0.92f, 0.45f, 0.95f);
+        borderTurboColor = SlickGraphicsBridge.newColor(1.0f, 0.25f, 0.65f, 0.95f);
+        toastColor = SlickGraphicsBridge.newColor(1.0f, 0.92f, 0.35f, 1.0f);
+        warnBgColor = SlickGraphicsBridge.newColor(0.32f, 0.04f, 0.04f, 0.92f);
+        warnBorderColor = SlickGraphicsBridge.newColor(1.0f, 0.28f, 0.28f, 1.0f);
+        colorsInit = true;
+    }
+
+    private void renderHealthWarningBanner(Object graphics, HookHealth health) {
+        List<String> warnings = health.evaluateWarnings();
+        String firstWarning = warnings.isEmpty() ? health.getSummary() : warnings.get(0);
+        if (firstWarning.length() > 92) {
+            firstWarning = firstWarning.substring(0, 89) + "...";
+        }
+        String headline = "RW-TAS WARNING: Incompatible Rusted Warfare version or broken hooks ("
+                + warnings.size() + " issue" + (warnings.size() == 1 ? "" : "s") + ")!";
+        String detail = firstWarning + "  [See rw-tas.log]";
+
+        float x = 12.0f;
+        float y = 12.0f;
+        float width = 770.0f;
+        float height = 56.0f;
+
+        SlickGraphicsBridge.pushAndReset(graphics);
+        try {
+            SlickGraphicsBridge.setColor(graphics, warnBgColor);
+            SlickGraphicsBridge.fillRect(graphics, x, y, width, height);
+            SlickGraphicsBridge.setColor(graphics, warnBorderColor);
+            SlickGraphicsBridge.drawRect(graphics, x, y, width, height);
+            SlickGraphicsBridge.setColor(graphics, toastColor);
+            SlickGraphicsBridge.drawString(graphics, headline, x + 10.0f, y + 8.0f);
+            SlickGraphicsBridge.setColor(graphics, textColor);
+            SlickGraphicsBridge.drawString(graphics, detail, x + 10.0f, y + 28.0f);
+        } finally {
+            SlickGraphicsBridge.pop(graphics);
+        }
+    }
+
+    private Object colorForMode(TasMode mode) {
+        switch (mode) {
+            case PAUSED:
+            case STEP_1:
+            case STEP_N:
+                return borderPausedColor;
+            case SLOWMO:
+                return borderSlowmoColor;
+            case TURBO:
+                return borderTurboColor;
+            default:
+                return borderPlayColor;
+        }
+    }
+
+    public static String formatIgt(int igtMs) {
+        int clampedMs = Math.max(0, igtMs);
+        int totalSeconds = clampedMs / 1000;
+        int ms = clampedMs % 1000;
+        int minutes = totalSeconds / 60;
+        int seconds = totalSeconds % 60;
+        return String.format(Locale.ROOT, "%02d:%02d.%03d", minutes, seconds, ms);
+    }
+}

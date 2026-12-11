@@ -1,0 +1,1093 @@
+"""External Python TAStudio Companion UI for Rusted Warfare 1.15 TAS."""
+
+from __future__ import annotations
+
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from collections.abc import Callable
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from typing import Any
+
+from .branches import BranchInfo, BranchManager
+from .launcher import (
+    LauncherConfig,
+    is_valid_rw_install_dir,
+    launch_rusted_warfare,
+    load_launcher_config,
+    save_launcher_config,
+)
+from .optimizer import OptimizationResult
+from .rwtas_client import RwTasClient
+from .rwtas_format import RwtasMovie
+from .script_ide import TasScriptIdeFrame
+from .ui.branches_mixin import BranchesMixin
+from .ui.dialogs import BranchDiffDialog, CommandEditorDialog, LaunchSettingsDialog
+from .ui.lint_mixin import LintMixin
+from .ui.optimizer_mixin import OptimizerMixin
+from .ui.timeline_mixin import TimelineMixin
+from .ui.validators import (
+    DEFAULT_EXAMPLE_SCRIPT,
+    SPEED_CHOICES,
+    WAYPOINT_TYPES,
+    apply_dark_theme,
+    is_valid_float_input,
+    is_valid_int_input,
+    is_valid_ufloat_input,
+    is_valid_uint_input,
+    is_valid_unit_id_list_input,
+)
+from .undo_history import TimelineUndoStack
+
+__all__ = [
+    "BranchDiffDialog",
+    "CommandEditorDialog",
+    "DEFAULT_EXAMPLE_SCRIPT",
+    "LaunchSettingsDialog",
+    "SPEED_CHOICES",
+    "TaStudioApp",
+    "WAYPOINT_TYPES",
+    "is_valid_float_input",
+    "is_valid_int_input",
+    "is_valid_ufloat_input",
+    "is_valid_uint_input",
+    "is_valid_unit_id_list_input",
+]
+
+
+def _resolve_tcl_tk_dir(env_var: str, prefix: str, marker_file: str) -> None:
+    current = os.environ.get(env_var, "")
+    if current and (Path(current) / marker_file).is_file():
+        return
+    for base in (Path(sys.base_prefix), Path(sys.prefix), Path(sys.executable).resolve().parent):
+        tcl_root = base / "tcl"
+        if not tcl_root.is_dir():
+            continue
+        preferred = tcl_root / f"{prefix}8.6"
+        if (preferred / marker_file).is_file():
+            os.environ[env_var] = str(preferred)
+            return
+        for cand in sorted(tcl_root.glob(f"{prefix}[0-9].*"), reverse=True):
+            if cand.is_dir() and (cand / marker_file).is_file():
+                os.environ[env_var] = str(cand)
+                return
+
+
+def _ensure_tcl_tk_env() -> None:
+    """Ensure TCL_LIBRARY and TK_LIBRARY point to valid CPython tcl/tk folders on Windows."""
+    if sys.platform != "win32":
+        return
+    _resolve_tcl_tk_dir("TCL_LIBRARY", "tcl", "init.tcl")
+    _resolve_tcl_tk_dir("TK_LIBRARY", "tk", "tk.tcl")
+
+
+class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
+    """Main Tkinter/ttk TAStudio Companion Window."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 43980, auto_connect: bool = True) -> None:
+        _ensure_tcl_tk_env()
+        self.root = tk.Tk()
+        self._closing: bool = False
+        self.root.title("RW-TAS Studio — Rusted Warfare 1.15 Companion")
+        self.root.geometry("1220x780")
+        self.root.minsize(960, 620)
+
+        apply_dark_theme(self.root)
+
+        self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self.client: RwTasClient | None = None
+        self.latest_state: dict[str, Any] = {}
+        self.movie_commands: list[dict[str, Any]] = []
+        self.movie_header: dict[str, Any] | None = None
+        self.offline_movie: RwtasMovie | None = None
+        self.last_units: list[dict[str, Any]] = []
+        self.last_teams: list[dict[str, Any]] = []
+        self._last_movie_cmd_count: int = -1
+        self._last_gz_ticks: list[int] = []
+        self._last_branch_map: str = ""
+        self.branch_manager = BranchManager()
+        self.branches: list[BranchInfo] = []
+        self.undo_stack = TimelineUndoStack(max_entries=100)
+
+        # Shared zoomable/pannable timeline viewport (synchronized across Greenzone + Piano-Roll)
+        self._view_auto_fit: bool = True
+        self._view_start: float = 0.0
+        self._view_end: float = 100.0
+        self._hover_tick: int | None = None
+        self._hover_cmd_text: str = ""
+        self._pan_drag_last_x: int | None = None
+        self._piano_hitboxes: list[tuple[float, float, float, float, int, int]] = []
+
+        self.var_host = tk.StringVar(self.root, value=host)
+        self.var_port = tk.StringVar(self.root, value=str(port))
+        self.var_conn_status = tk.StringVar(self.root, value="DISCONNECTED")
+        self.var_speed = tk.StringVar(self.root, value="1.0x")
+        self.var_movie_mode = tk.StringVar(self.root, value="OFF")
+        self.var_telemetry_line = tk.StringVar(
+            self.root,
+            value="Not connected — click 'Launch RW' or connect to a running RW-TAS window",
+        )
+        self.var_alert_banner = tk.StringVar(self.root, value="")
+        self._alert_banner_visible: bool = False
+        self.launcher_config: LauncherConfig = load_launcher_config(auto_detect=True)
+        self._launch_proc: subprocess.Popen[bytes] | None = None
+        self._launch_poll_cancel = threading.Event()
+        self.var_gz_info = tk.StringVar(self.root, value="Greenzone: 0 snapshots")
+        self.var_toast = tk.StringVar(self.root, value="")
+        self.var_seek_tick = tk.StringVar(self.root, value="0")
+        self.var_auto_resync = tk.BooleanVar(self.root, value=True)
+        self.var_view_info = tk.StringVar(self.root, value="View: T0..T100 (Wheel=Zoom, RightDrag=Pan)")
+
+        self.var_mem_filter = tk.StringVar(self.root, value="")
+        self.var_mem_player_only = tk.BooleanVar(self.root, value=False)
+        self.var_mem_selected_only = tk.BooleanVar(self.root, value=False)
+        self.var_mem_autorefresh = tk.BooleanVar(self.root, value=True)
+        self.var_cmd_filter = tk.StringVar(self.root, value="")
+
+        # Optimizer tab state
+        self._opt_cancel_event = threading.Event()
+        self._opt_running: bool = False
+        self._opt_last_result: OptimizationResult | None = None
+        self._opt_pre_search_commands: list[dict[str, Any]] | None = None
+
+        # Local toast priority hold (prevents immediate RW telemetry SEEK toasts from hiding Undo/Apply toasts)
+        self._local_toast_until: float = 0.0
+        self._last_remote_toast: str = ""
+
+        # Shared Tkinter keystroke validators for numeric-only inputs
+        self._vcmd_uint = (self.root.register(is_valid_uint_input), "%P")
+        self._vcmd_int = (self.root.register(is_valid_int_input), "%P")
+        self._vcmd_ufloat = (self.root.register(is_valid_ufloat_input), "%P")
+        self._vcmd_float = (self.root.register(is_valid_float_input), "%P")
+
+        # Phase 8 Lint & Remap tab state
+        self._lint_was_active: bool = False
+        self._lint_last_report: dict[str, Any] | None = None
+        self.var_lint_cp_interval = tk.StringVar(self.root, value="600")
+        self.var_lint_verify_cp = tk.BooleanVar(self.root, value=True)
+        self.var_lint_write_cp = tk.BooleanVar(self.root, value=True)
+        self.var_lint_status = tk.StringVar(
+            self.root, value="Idle — click Dry-Run Verify to replay from T0 and inspect issues."
+        )
+        self.var_opt_cmd_index = tk.StringVar(self.root, value="0")
+        self.var_opt_baseline_tick = tk.StringVar(self.root, value="0")
+        self.var_opt_eval_tick = tk.StringVar(self.root, value="180")
+        self.var_opt_auto_cutoff = tk.BooleanVar(self.root, value=False)
+        self.var_opt_max_ticks = tk.StringVar(self.root, value="30000")
+        self.var_opt_timeout = tk.StringVar(self.root, value="45")
+        self.var_opt_strategy = tk.StringVar(self.root, value="coordinate_descent")
+        self.var_opt_objective = tk.StringVar(self.root, value="combat_advantage")
+        self.var_opt_dt_range = tk.StringVar(self.root, value="6")
+        self.var_opt_dt_step = tk.StringVar(self.root, value="2")
+        self.var_opt_dxy_range = tk.StringVar(self.root, value="40")
+        self.var_opt_dxy_step = tk.StringVar(self.root, value="20")
+        self.var_opt_max_trials = tk.StringVar(self.root, value="20")
+        self.var_opt_seed = tk.StringVar(self.root, value="42")
+        self.var_opt_target_x = tk.StringVar(self.root, value="0")
+        self.var_opt_target_y = tk.StringVar(self.root, value="0")
+        self.var_opt_status = tk.StringVar(
+            self.root, value="Idle — select a command (or check Until Victory) and click Run Search"
+        )
+
+        self._slot_buttons: list[ttk.Button] = []
+        self._ui_handlers: dict[str, Callable[[Any], None]] = {
+            "connected": self._handle_ui_connected,
+            "connect_err": self._handle_ui_connect_err,
+            "disconnected": self._handle_ui_disconnected,
+            "notif": self._handle_ui_notif,
+            "movie": self._apply_movie,
+            "memory": self._handle_ui_memory,
+            "rpc_ok": self._handle_ui_rpc_ok,
+            "rpc_err": self._handle_ui_rpc_err,
+            "branch_saved": self._handle_ui_branch_saved,
+            "script_done": self._handle_ui_script_done,
+            "script_opt_trial": self._handle_ui_script_opt_trial,
+            "script_opt_done": self._handle_ui_script_opt_done,
+            "opt_baseline": self._handle_ui_opt_baseline,
+            "opt_trial": self._handle_ui_opt_trial,
+            "opt_done": self._handle_ui_opt_done,
+            "opt_err": self._handle_ui_opt_err,
+            "lint_report": self._render_lint_report,
+            "lint_applied": self._handle_ui_lint_applied,
+            "undo_applied": self._handle_ui_undo_applied,
+            "launch_status": self._handle_ui_launch_status,
+        }
+
+        self._build_layout()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self.root.after(50, self._poll_ui_queue)
+        self.root.after(400, self._periodic_memory_poll)
+        if auto_connect:
+            self.root.after(200, self._connect_async)
+
+    def _make_slot_rpc_cmd(self, method: str, slot: int) -> Callable[[], None]:
+        return lambda: self._rpc_async(method, {"slot": slot})
+
+    def _build_layout(self) -> None:
+        # 1. Top Connection & Transport Bar
+        top = ttk.Frame(self.root, padding=(8, 6))
+        top.pack(fill="x")
+
+        ttk.Button(top, text="Launch RW", style="Accent.TButton", command=self._launch_rw_one_click).pack(
+            side="left", padx=(0, 2)
+        )
+        ttk.Button(top, text="Setup...", command=self._open_launch_settings).pack(side="left", padx=(0, 6))
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=4)
+
+        ttk.Label(top, text="Host:").pack(side="left")
+        ttk.Entry(top, textvariable=self.var_host, width=11).pack(side="left", padx=(3, 5))
+        ttk.Label(top, text="Port:").pack(side="left")
+        ttk.Entry(top, textvariable=self.var_port, width=6, validate="key", validatecommand=self._vcmd_uint).pack(
+            side="left", padx=(3, 5)
+        )
+        ttk.Button(top, text="Connect", command=self._connect_async).pack(side="left", padx=2)
+        ttk.Button(top, text="Disconnect", command=self._disconnect).pack(side="left", padx=2)
+        self.lbl_conn = ttk.Label(
+            top, textvariable=self.var_conn_status, foreground="#bf616a", font=("Segoe UI", 9, "bold")
+        )
+        self.lbl_conn.pack(side="left", padx=(6, 8))
+
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=6)
+
+        ttk.Button(top, text="Pause/Resume", command=lambda: self._rpc_async("control.togglePause")).pack(
+            side="left", padx=2
+        )
+        ttk.Button(top, text="+1", width=4, command=lambda: self._rpc_async("control.step", {"ticks": 1})).pack(
+            side="left", padx=2
+        )
+        ttk.Button(top, text="+10", width=4, command=lambda: self._rpc_async("control.step", {"ticks": 10})).pack(
+            side="left", padx=2
+        )
+        ttk.Button(top, text="+60", width=4, command=lambda: self._rpc_async("control.step", {"ticks": 60})).pack(
+            side="left", padx=2
+        )
+
+        cb_speed = ttk.Combobox(top, textvariable=self.var_speed, values=SPEED_CHOICES, state="readonly", width=7)
+        cb_speed.pack(side="left", padx=(6, 4))
+        cb_speed.bind("<<ComboboxSelected>>", self._on_speed_selected)
+
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=6)
+
+        ttk.Label(top, text="Movie:").pack(side="left")
+        cb_mode = ttk.Combobox(
+            top,
+            textvariable=self.var_movie_mode,
+            values=["OFF", "RECORD", "PLAYBACK", "READ_WRITE"],
+            state="readonly",
+            width=11,
+        )
+        cb_mode.pack(side="left", padx=(4, 4))
+        cb_mode.bind("<<ComboboxSelected>>", self._on_movie_mode_selected)
+
+        ttk.Button(top, text="Hash (F9)", command=self._capture_hash).pack(side="right", padx=2)
+        ttk.Button(top, text="Export .replay", command=self._export_replay).pack(side="right", padx=2)
+
+        # 2. Live Telemetry Strip & Safety/Compatibility Alert Banner
+        self.strip_frame = ttk.Frame(self.root, padding=(10, 2))
+        self.strip_frame.pack(fill="x")
+        ttk.Label(
+            self.strip_frame, textvariable=self.var_telemetry_line, font=("Consolas", 10, "bold"), foreground="#a3be8c"
+        ).pack(side="left")
+        ttk.Label(self.strip_frame, textvariable=self.var_toast, font=("Consolas", 9), foreground="#ebcb8b").pack(
+            side="right"
+        )
+        self.lbl_alert_banner = tk.Label(
+            self.root,
+            textvariable=self.var_alert_banner,
+            bg="#5c1b1b",
+            fg="#eceff4",
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+            padx=10,
+            pady=4,
+        )
+
+        # 3. Greenzone Visual Scrubber & Manual Savestates Panel
+        gz_frame = ttk.LabelFrame(self.root, text="Greenzone Scrubber & Savestate Slots", padding=(8, 4))
+        gz_frame.pack(fill="x", padx=8, pady=(4, 4))
+
+        gz_top = ttk.Frame(gz_frame)
+        gz_top.pack(fill="x")
+        ttk.Button(gz_top, text="|< T0", width=6, command=lambda: self._rpc_async("savestate.rewindTickZero")).pack(
+            side="left", padx=2
+        )
+        ttk.Button(gz_top, text="<< GZ", width=6, command=lambda: self._rpc_async("savestate.rewindGreenzone")).pack(
+            side="left", padx=2
+        )
+
+        ttk.Separator(gz_top, orient="vertical").pack(side="left", fill="y", padx=6)
+        ttk.Label(gz_top, text="Seek T:").pack(side="left")
+        ttk.Button(gz_top, text="-1", width=3, command=lambda: self._nudge_seek(-1)).pack(side="left", padx=(2, 1))
+        self.ent_seek = ttk.Entry(
+            gz_top, textvariable=self.var_seek_tick, width=7, validate="key", validatecommand=self._vcmd_uint
+        )
+        self.ent_seek.pack(side="left", padx=2)
+        self.ent_seek.bind("<Return>", lambda _e: self._seek_to_entry_tick())
+        ttk.Button(gz_top, text="+1", width=3, command=lambda: self._nudge_seek(1)).pack(side="left", padx=(1, 2))
+        ttk.Button(gz_top, text="Go", width=4, style="Accent.TButton", command=self._seek_to_entry_tick).pack(
+            side="left", padx=1
+        )
+        ttk.Button(gz_top, text="Stop", width=5, command=lambda: self._rpc_async("seek.cancel")).pack(
+            side="left", padx=(1, 4)
+        )
+
+        self.root.bind("<Control-g>", lambda _e: self._focus_seek_entry())
+        self.root.bind("<Control-G>", lambda _e: self._focus_seek_entry())
+
+        ttk.Separator(gz_top, orient="vertical").pack(side="left", fill="y", padx=6)
+        for slot in range(1, 7):
+            ttk.Button(
+                gz_top, text=f"S{slot}", width=3, command=self._make_slot_rpc_cmd("savestate.saveSlot", slot)
+            ).pack(side="left", padx=1)
+            btn_load = ttk.Button(
+                gz_top, text=f"L{slot}", width=6, command=self._make_slot_rpc_cmd("savestate.loadSlot", slot)
+            )
+            btn_load.pack(side="left", padx=(0, 3))
+            self._slot_buttons.append(btn_load)
+
+        ttk.Label(gz_top, textvariable=self.var_gz_info, font=("Consolas", 9), foreground="#88c0d0").pack(side="right")
+
+        self.gz_canvas = tk.Canvas(gz_frame, height=38, bg="#141820", highlightthickness=1, highlightbackground="#3b4252")
+        self.gz_canvas.pack(fill="x", pady=(5, 2))
+        self.gz_canvas.bind("<Button-1>", self._on_gz_canvas_click)
+        self.gz_canvas.bind("<Motion>", lambda e: self._on_timeline_motion(e, self.gz_canvas, is_piano=False))
+        self.gz_canvas.bind("<Leave>", lambda _e: self._on_timeline_leave())
+        self.gz_canvas.bind("<MouseWheel>", lambda e: self._on_timeline_wheel(e, self.gz_canvas))
+        self.gz_canvas.bind("<Shift-MouseWheel>", lambda e: self._on_timeline_shift_wheel(e))
+        self.gz_canvas.bind("<ButtonPress-2>", self._on_pan_start)
+        self.gz_canvas.bind("<B2-Motion>", lambda e: self._on_pan_drag(e, self.gz_canvas))
+        self.gz_canvas.bind("<ButtonPress-3>", self._on_pan_start)
+        self.gz_canvas.bind("<B3-Motion>", lambda e: self._on_pan_drag(e, self.gz_canvas))
+        self.gz_canvas.bind("<Configure>", lambda _e: self._redraw_timelines())
+
+        nav = ttk.Frame(gz_frame)
+        nav.pack(fill="x", pady=(1, 0))
+        ttk.Button(nav, text="Zoom +", width=7, command=lambda: self._zoom_timeline(0.5)).pack(side="left", padx=(0, 2))
+        ttk.Button(nav, text="Zoom -", width=7, command=lambda: self._zoom_timeline(2.0)).pack(side="left", padx=2)
+        ttk.Button(nav, text="Fit All", width=7, command=self._fit_timeline).pack(side="left", padx=2)
+        ttk.Button(nav, text="Center", width=7, command=self._center_on_playhead).pack(side="left", padx=(2, 6))
+        self.timeline_scroll = ttk.Scrollbar(nav, orient="horizontal", command=self._on_timeline_scroll)
+        self.timeline_scroll.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ttk.Label(nav, textvariable=self.var_view_info, font=("Consolas", 8), foreground="#d8dee9").pack(side="right")
+
+        # 4. Main Notebook Tabs
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+
+        self._build_timeline_tab()
+        self._build_memory_watch_tab()
+        self._build_scripting_tab()
+        self._build_branches_tab()
+        self._build_optimizer_tab()
+        self._build_lint_tab()
+
+        # Global Timeline Undo / Redo shortcuts (skip when focus is inside a text/entry editor)
+        self.root.bind("<Control-z>", self._on_ctrl_z)
+        self.root.bind("<Control-Z>", self._on_ctrl_z)
+        self.root.bind("<Control-y>", self._on_ctrl_y)
+        self.root.bind("<Control-Y>", self._on_ctrl_y)
+        self.root.bind("<Control-Shift-Z>", self._on_ctrl_y)
+        self._update_undo_redo_buttons()
+
+    def _build_memory_watch_tab(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(tab, text="Live Memory Watch")
+
+        bar = ttk.Frame(tab)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(bar, text="Auto-Refresh", variable=self.var_mem_autorefresh).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(
+            bar, text="Player Team Only", variable=self.var_mem_player_only, command=self._refresh_memory_now
+        ).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(
+            bar, text="Selected Only", variable=self.var_mem_selected_only, command=self._refresh_memory_now
+        ).pack(side="left", padx=(0, 10))
+        ttk.Button(bar, text="Refresh Now", command=self._refresh_memory_now).pack(side="left", padx=4)
+        ttk.Label(bar, text="Search type/tag/id:").pack(side="right", padx=(6, 4))
+        ent = ttk.Entry(bar, textvariable=self.var_mem_filter, width=20)
+        ent.pack(side="right")
+        ent.bind("<KeyRelease>", lambda _e: self._render_memory_tables())
+
+        pane = ttk.Panedwindow(tab, orient="vertical")
+        pane.pack(fill="both", expand=True)
+
+        u_frm = ttk.Frame(pane)
+        u_cols = ("id", "tag", "type", "team", "pos", "hp", "shield", "energy", "build", "cd", "sel")
+        self.unit_tree = ttk.Treeview(u_frm, columns=u_cols, show="headings")
+        u_specs = [
+            ("id", "Unit ID", 72),
+            ("tag", "Tag", 120),
+            ("type", "Type", 150),
+            ("team", "Team", 48),
+            ("pos", "(X, Y)", 115),
+            ("hp", "HP / MaxHP", 110),
+            ("shield", "Shield", 80),
+            ("energy", "Energy", 65),
+            ("build", "Build%", 65),
+            ("cd", "Weapon CD", 78),
+            ("sel", "Sel", 42),
+        ]
+        for key, label, width in u_specs:
+            self.unit_tree.heading(key, text=label)
+            self.unit_tree.column(key, width=width, anchor="w")
+        u_sb = ttk.Scrollbar(u_frm, orient="vertical", command=self.unit_tree.yview)
+        self.unit_tree.configure(yscrollcommand=u_sb.set)
+        self.unit_tree.pack(side="left", fill="both", expand=True)
+        u_sb.pack(side="right", fill="y")
+        pane.add(u_frm, weight=4)
+
+        t_frm = ttk.LabelFrame(pane, text="Teams Economy & AI Timers", padding=4)
+        t_cols = ("team", "role", "credits", "units", "peak", "diff", "base", "strat", "defeated")
+        self.team_tree = ttk.Treeview(t_frm, columns=t_cols, show="headings", height=5)
+        t_specs = [
+            ("team", "Team", 55),
+            ("role", "Role", 75),
+            ("credits", "Credits", 105),
+            ("units", "Live Units", 78),
+            ("peak", "Peak Units", 78),
+            ("diff", "AI Diff", 62),
+            ("base", "AI BaseTimer", 95),
+            ("strat", "AI StratCD", 90),
+            ("defeated", "Defeated", 72),
+        ]
+        for key, label, width in t_specs:
+            self.team_tree.heading(key, text=label)
+            self.team_tree.column(key, width=width, anchor="w")
+        self.team_tree.pack(fill="both", expand=True)
+        pane.add(t_frm, weight=1)
+
+    def _build_scripting_tab(self) -> None:
+        self.script_ide = TasScriptIdeFrame(
+            self.notebook,
+            on_run_macro=self._run_script_macro_async,
+            on_run_optimizer=self._run_script_optimizer_async,
+            on_stop_optimizer=self._stop_optimizer_search,
+            on_apply_best=self._apply_optimizer_best,
+            get_live_units=self._get_ide_live_units,
+        )
+        self.notebook.add(self.script_ide, text="Python Scripting & Macros")
+
+    # ------------------------------------------------------------------
+    # One-Click Rusted Warfare Launcher & Auto-Connect
+    # ------------------------------------------------------------------
+
+    def _open_launch_settings(self) -> None:
+        cfg = load_launcher_config(auto_detect=True)
+        try:
+            cfg.ipc_port = int(self.var_port.get().strip() or str(cfg.ipc_port))
+        except ValueError:
+            pass
+        dlg = LaunchSettingsDialog(self.root, cfg)
+        if dlg.result is None:
+            return
+        self.launcher_config = dlg.result
+        self.var_port.set(str(self.launcher_config.ipc_port))
+        try:
+            save_launcher_config(self.launcher_config)
+        except Exception as exc:
+            self._set_local_toast(f"Settings save warning: {exc}")
+        if dlg.launch_requested:
+            self._spawn_rw_and_autoconnect(self.launcher_config)
+        else:
+            self._set_local_toast("Saved RW launch settings.")
+
+    def _launch_rw_one_click(self) -> None:
+        cfg = load_launcher_config(auto_detect=True)
+        try:
+            cfg.ipc_port = int(self.var_port.get().strip() or str(cfg.ipc_port))
+        except ValueError:
+            pass
+        self.launcher_config = cfg.normalized()
+        if not is_valid_rw_install_dir(self.launcher_config.steam_rw_dir):
+            self._open_launch_settings()
+            return
+        self._spawn_rw_and_autoconnect(self.launcher_config)
+
+    def _spawn_rw_and_autoconnect(self, cfg: LauncherConfig) -> None:
+        if self.client is not None and self.client.connected:
+            if not messagebox.askyesno(
+                "Already Connected",
+                "TAStudio is already connected to a running RW-TAS instance. Launch another window?",
+                parent=self.root,
+            ):
+                return
+        try:
+            proc = launch_rusted_warfare(cfg)
+        except Exception as exc:
+            messagebox.showerror("Launch Failed", str(exc), parent=self.root)
+            return
+
+        self._launch_proc = proc
+        self.var_host.set("127.0.0.1")
+        self.var_port.set(str(cfg.ipc_port))
+        self.var_conn_status.set("LAUNCHING RW...")
+        self.lbl_conn.configure(foreground="#ebcb8b")
+        self._set_local_toast(f"Launched RW ({cfg.arch}-bit, PID {proc.pid}) — waiting for agent IPC...", hold_seconds=6.0)
+
+        self._launch_poll_cancel.set()
+        cancel_ev = threading.Event()
+        self._launch_poll_cancel = cancel_ev
+        port = cfg.ipc_port
+
+        def poller() -> None:
+            deadline = time.monotonic() + 30.0
+            while not cancel_ev.is_set() and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    self._ui_queue.put(
+                        ("launch_status", (False, f"Rusted Warfare exited early (code {proc.returncode}). Check logs/rw-tas.log."))
+                    )
+                    return
+                try:
+                    cli = RwTasClient(
+                        host="127.0.0.1",
+                        port=port,
+                        on_notification=lambda m, p: self._ui_queue.put(("notif", (m, p))),
+                        on_disconnect=lambda: self._ui_queue.put(("disconnected", None)),
+                    )
+                    cli.connect(timeout=1.0)
+                    st = cli.get_state()
+                    mv: dict[str, Any] | None = None
+                    if not st.get("multiplayerLocked"):
+                        cli.subscribe_telemetry(interval_ms=100, include_units=False)
+                        mv = cli.get_movie()
+                    self._ui_queue.put(("connected", (cli, st, mv)))
+                    return
+                except Exception:
+                    cancel_ev.wait(0.5)
+            if not cancel_ev.is_set():
+                self._ui_queue.put(("launch_status", (False, "Timed out waiting for RW-TAS IPC. Click Connect once loaded.")))
+
+        threading.Thread(target=poller, name="rwtas-launch-autoconnect", daemon=True).start()
+
+    def _handle_ui_launch_status(self, payload: Any) -> None:
+        ok, msg = payload
+        if not ok:
+            self.var_conn_status.set("DISCONNECTED")
+            self.lbl_conn.configure(foreground="#bf616a")
+        self._set_local_toast(str(msg), hold_seconds=6.0)
+
+    # ------------------------------------------------------------------
+    # Networking & Background RPC Helpers
+    # ------------------------------------------------------------------
+
+    def _connect_async(self) -> None:
+        host = self.var_host.get().strip() or "127.0.0.1"
+        try:
+            port = int(self.var_port.get().strip())
+        except ValueError:
+            messagebox.showerror("Invalid Port", "Port must be an integer.")
+            return
+
+        def worker() -> None:
+            try:
+                cli = RwTasClient(
+                    host=host,
+                    port=port,
+                    on_notification=lambda m, p: self._ui_queue.put(("notif", (m, p))),
+                    on_disconnect=lambda: self._ui_queue.put(("disconnected", None)),
+                )
+                cli.connect(timeout=2.5)
+                st = cli.get_state()
+                mv: dict[str, Any] | None = None
+                if not st.get("multiplayerLocked"):
+                    cli.subscribe_telemetry(interval_ms=100, include_units=False)
+                    mv = cli.get_movie()
+                self._ui_queue.put(("connected", (cli, st, mv)))
+            except Exception as exc:
+                self._ui_queue.put(("connect_err", str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _disconnect(self) -> None:
+        cli = self.client
+        self.client = None
+        if cli is not None:
+            close_fn = getattr(cli, "close", None)
+            if callable(close_fn):
+                close_fn()
+        try:
+            self.var_conn_status.set("DISCONNECTED")
+            self.lbl_conn.configure(foreground="#bf616a")
+        except tk.TclError:
+            pass
+
+    def _rpc_async(self, method: str, params: dict[str, Any] | None = None, refresh_movie: bool = False) -> None:
+        cli = self.client
+        if cli is None or not cli.connected:
+            self.var_toast.set("Not connected to RW-TAS agent")
+            return
+
+        def worker() -> None:
+            try:
+                res = cli.call(method, params or {})
+                self._ui_queue.put(("rpc_ok", (method, res)))
+                if refresh_movie:
+                    mv = cli.get_movie()
+                    self._ui_queue.put(("movie", mv))
+            except Exception as exc:
+                self._ui_queue.put(("rpc_err", (method, str(exc))))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _refresh_movie_async(self) -> None:
+        cli = self.client
+        if cli is not None and cli.connected:
+
+            def worker() -> None:
+                try:
+                    mv = cli.get_movie()
+                    self._ui_queue.put(("movie", mv))
+                except Exception as exc:
+                    self._ui_queue.put(("rpc_err", ("movie.get", str(exc))))
+
+            threading.Thread(target=worker, daemon=True).start()
+        elif self.offline_movie is not None:
+            self.movie_commands = list(self.offline_movie.commands)
+            self._refresh_command_table()
+
+    def _refresh_memory_now(self) -> None:
+        cli = self.client
+        if cli is None or not cli.connected or not self.latest_state.get("inMatch"):
+            return
+        team_filter = int(self.latest_state.get("playerTeamId", 0)) if self.var_mem_player_only.get() else None
+        sel_only = bool(self.var_mem_selected_only.get())
+
+        def worker() -> None:
+            try:
+                u_res = cli.get_units(team=team_filter, selected_only=sel_only, limit=400)
+                t_res = cli.get_teams()
+                self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _periodic_memory_poll(self) -> None:
+        if self._closing:
+            return
+        try:
+            if (
+                self.var_mem_autorefresh.get()
+                and self.client is not None
+                and self.client.connected
+                and self.latest_state.get("inMatch")
+                and self.notebook.index("current") == 1
+            ):
+                self._refresh_memory_now()
+        finally:
+            if not self._closing:
+                try:
+                    self.root.after(350, self._periodic_memory_poll)
+                except tk.TclError:
+                    pass
+
+    # ------------------------------------------------------------------
+    # UI Queue Dispatch & State Synchronization
+    # ------------------------------------------------------------------
+
+    def _set_local_toast(self, message: str, hold_seconds: float = 4.0) -> None:
+        self.var_toast.set(message)
+        self._local_toast_until = time.monotonic() + max(0.0, hold_seconds)
+
+    def _poll_ui_queue(self) -> None:
+        if self._closing:
+            return
+        try:
+            while True:
+                kind, payload = self._ui_queue.get_nowait()
+                handler = self._ui_handlers.get(kind)
+                if handler is not None:
+                    handler(payload)
+        except queue.Empty:
+            pass
+        if not self._closing:
+            try:
+                self.root.after(50, self._poll_ui_queue)
+            except tk.TclError:
+                pass
+
+    def _handle_ui_connected(self, payload: Any) -> None:
+        cli, st, mv = payload
+        self._launch_poll_cancel.set()
+        if self.client is not None and self.client is not cli:
+            self.client.close()
+        self.client = cli
+        self.var_conn_status.set(f"CONNECTED ({cli.host}:{cli.port})")
+        self.lbl_conn.configure(foreground="#a3be8c")
+        self._apply_state(st)
+        if mv is not None:
+            self._apply_movie(mv)
+
+    def _handle_ui_connect_err(self, payload: Any) -> None:
+        self.var_conn_status.set("DISCONNECTED")
+        self.lbl_conn.configure(foreground="#bf616a")
+        self._set_local_toast(f"Connect failed: {payload}")
+
+    def _handle_ui_disconnected(self, _payload: Any) -> None:
+        self.client = None
+        self.var_conn_status.set("DISCONNECTED")
+        self.lbl_conn.configure(foreground="#bf616a")
+
+    def _handle_ui_notif(self, payload: Any) -> None:
+        method, params = payload
+        if method == "telemetry" and isinstance(params, dict):
+            self._apply_state(params)
+
+    def _handle_ui_memory(self, payload: Any) -> None:
+        units, teams = payload
+        self.last_units = units
+        self.last_teams = teams
+        self._render_memory_tables()
+
+    def _handle_ui_rpc_ok(self, payload: Any) -> None:
+        method, res = payload
+        if not isinstance(res, dict):
+            return
+        if method == "hash.capture":
+            self._set_local_toast(
+                f"HASH@T{res.get('tick')} sha={str(res.get('combinedSha256', ''))[:12]} cs={res.get('replayChecksum')}"
+            )
+        elif method == "movie.save":
+            self._set_local_toast(f"Saved {Path(str(res.get('path', ''))).name}")
+        elif method == "replay.exportMovie":
+            self._set_local_toast(f"Exporting .replay -> {Path(str(res.get('outputPath', ''))).name}")
+        elif method == "optimizer.apply":
+            self._set_local_toast(f"Applied Optimizer Best (score={float(res.get('score', 0.0)):.2f})")
+        elif method == "branch.load":
+            self._set_local_toast(f"Loaded branch '{res.get('name', '')}' -> T{res.get('tick', 0)}")
+
+    def _handle_ui_rpc_err(self, payload: Any) -> None:
+        method, msg = payload
+        self._set_local_toast(f"{method}: {msg}")
+
+    def _handle_ui_branch_saved(self, info: Any) -> None:
+        self._refresh_branches()
+        self._set_local_toast(f"Saved branch '{info.name}' @T{info.tick}")
+
+    def _handle_ui_script_done(self, payload: Any) -> None:
+        ok, out_text, count, pre_cmds = payload
+        self.script_ide.set_running(False)
+        if out_text:
+            self.script_ide.append_output(out_text, is_error=not ok)
+        if ok and count > 0:
+            self._push_undo(f"Script Macro (+{count} cmd)", pre_cmds)
+        status_line = (
+            f"\n[OK] Macro finished — submitted {count} command(s).\n"
+            if ok
+            else "\n[ERROR] Macro failed (see details above).\n"
+        )
+        self.script_ide.append_output(status_line, is_error=not ok)
+        if ok:
+            self._refresh_movie_async()
+
+    def _handle_ui_script_opt_trial(self, payload: Any) -> None:
+        tr, best = payload
+        is_best = tr.trial_index == best.trial_index
+        self._append_optimizer_trial_row(tr, is_best=is_best)
+        mark = "★" if is_best else " "
+        flags = (
+            " [WIN]"
+            if tr.metrics.victory
+            else (" [PRUNED]" if tr.metrics.pruned_at_cutoff else (" [TIMEOUT]" if tr.metrics.timed_out else ""))
+        )
+        self.script_ide.append_output(
+            f"{mark} Trial #{tr.trial_index:02d}: score={tr.score:.2f} @T{tr.metrics.tick}{flags} "
+            f"params={tr.params} ({tr.elapsed_ms:.0f} ms)\n"
+        )
+        self.var_opt_status.set(
+            f"Script Trial #{tr.trial_index}: score={tr.score:.2f} | Best #{best.trial_index}: {best.score:.2f}"
+        )
+
+    def _handle_ui_script_opt_done(self, payload: Any) -> None:
+        ok, out_text, res = payload
+        self._opt_running = False
+        self.script_ide.set_running(False)
+        if out_text:
+            self.script_ide.append_output(out_text, is_error=not ok)
+        if ok and res is not None:
+            self._opt_last_result = res
+            self.script_ide.set_apply_best_enabled(res.best is not None)
+            if res.best is not None:
+                tag = "CANCELLED" if res.cancelled else "DONE"
+                summary = (
+                    f"\n[{tag}] Best #{res.best.trial_index}: score={res.best.score:.2f} "
+                    f"@T{res.best.metrics.tick} params={res.best.params} "
+                    f"({len(res.trials)} trials in {res.total_elapsed_s:.1f}s)\n"
+                )
+                self.script_ide.append_output(summary, is_error=False)
+                self.var_opt_status.set(summary.strip())
+            else:
+                self.script_ide.append_output("\n[DONE] No trials completed.\n", is_error=False)
+        else:
+            self.script_ide.set_apply_best_enabled(False)
+            self.script_ide.append_output("\n[ERROR] Optimizer script failed (see details above).\n", is_error=True)
+
+    def _handle_ui_opt_baseline(self, payload: Any) -> None:
+        base_score, base_metrics = payload
+        self.var_opt_status.set(
+            f"Baseline @T{base_metrics.tick}: score={base_score:.2f} "
+            f"(P_HP={base_metrics.player_hp:.0f} E_HP={base_metrics.enemy_hp:.0f}) — searching..."
+        )
+
+    def _handle_ui_opt_trial(self, payload: Any) -> None:
+        tr, best = payload
+        self._append_optimizer_trial_row(tr, is_best=(tr.trial_index == best.trial_index))
+        self.var_opt_status.set(
+            f"Trial #{tr.trial_index}: score={tr.score:.2f} | Best #{best.trial_index}: {best.score:.2f} {best.params}"
+        )
+
+    def _handle_ui_opt_done(self, res: Any) -> None:
+        self._opt_running = False
+        self._opt_last_result = res
+        if res.best is not None:
+            delta = (
+                f" ({res.best.score - res.baseline_score:+.2f} vs baseline)"
+                if res.baseline_score is not None
+                else ""
+            )
+            tag = "CANCELLED" if res.cancelled else "DONE"
+            self.var_opt_status.set(
+                f"[{tag}] Best #{res.best.trial_index}: score={res.best.score:.2f}{delta} "
+                f"params={res.best.params} ({len(res.trials)} trials in {res.total_elapsed_s:.1f}s)"
+            )
+        else:
+            self.var_opt_status.set(f"Finished with 0 trials ({res.total_elapsed_s:.1f}s)")
+
+    def _handle_ui_opt_err(self, payload: Any) -> None:
+        self._opt_running = False
+        self.var_opt_status.set(f"Optimizer error: {payload}")
+        self._set_local_toast(f"Optimizer error: {payload}")
+
+    def _handle_ui_lint_applied(self, payload: Any) -> None:
+        self._set_local_toast(
+            f"Applied lint: {payload.get('remappedCommands', 0)} remapped, "
+            f"{payload.get('checkpointsWritten', 0)} cp(s), -{payload.get('greenzoneInvalidated', 0)} GZ"
+        )
+        self._refresh_movie_async()
+        self._fetch_lint_report_async()
+
+    def _handle_ui_undo_applied(self, payload: Any) -> None:
+        action, label, res = payload
+        gz_inv = int(res.get("greenzoneInvalidated", 0)) if isinstance(res, dict) else 0
+        self._set_local_toast(f"{action}: {label} (-{gz_inv} GZ)")
+        self._update_undo_redo_buttons()
+
+    def _update_alert_banner(self, st: dict[str, Any]) -> None:
+        mp_locked = bool(st.get("multiplayerLocked", False))
+        health = st.get("health")
+
+        if mp_locked:
+            msg = "MULTIPLAYER LOCK ACTIVE — RW-TAS is strictly disabled in multiplayer lobbies and matches (singleplayer only)."
+            bg = "#5c1b1b"
+        elif isinstance(health, dict) and health.get("healthy") is False:
+            summary = str(health.get("summary", "Incompatible RW version or hook mismatch"))
+            msg = f"COMPATIBILITY WARNING: {summary} — Check logs/rw-tas.log"
+            bg = "#6b3e11"
+        else:
+            if self._alert_banner_visible:
+                self.lbl_alert_banner.pack_forget()
+                self._alert_banner_visible = False
+            self.var_alert_banner.set("")
+            return
+
+        self.var_alert_banner.set(msg)
+        self.lbl_alert_banner.configure(bg=bg)
+        if not self._alert_banner_visible:
+            self.lbl_alert_banner.pack(fill="x", padx=8, pady=(2, 2), after=self.strip_frame)
+            self._alert_banner_visible = True
+
+    def _apply_state(self, st: dict[str, Any]) -> None:
+        self.latest_state = st
+        self._update_alert_banner(st)
+        in_match = bool(st.get("inMatch", False))
+        tick = int(st.get("tick", 0))
+        igt_ms = int(st.get("igtMs", 0))
+        mode = str(st.get("mode", "PAUSED"))
+        speed = str(st.get("speedLabel", "1.0x"))
+        seed = st.get("seed", 0)
+        map_name = st.get("mapName", "") or "(menu)"
+        staged = int(st.get("stagedPlayerCmds", 0))
+        mv = st.get("movie") or {}
+        mv_mode = str(mv.get("mode", "OFF"))
+        mv_cmds = int(mv.get("commandCount", 0))
+        rr = int(mv.get("rerecordCount", 0))
+
+        self.var_speed.set(speed)
+        self.var_movie_mode.set(mv_mode)
+
+        sec = igt_ms / 1000.0
+        mins = int(sec // 60)
+        rem = sec - mins * 60
+        outcome = "  [VICTORY]" if st.get("victory") else ("  [DEFEAT]" if st.get("defeat") else "")
+        seeking = st.get("seeking") or {}
+        seek_str = f"  [SEEK -> T{seeking.get('targetTick', 0)}]" if seeking.get("active") else ""
+        exp = st.get("replayExport") or {}
+        exp_str = "  [EXP .replay]" if exp.get("active") else ""
+        lint = st.get("lint") or {}
+        lint_active = bool(lint.get("active", False))
+        lint_str = f"  [LINT T{lint.get('currentTick', 0)}/{lint.get('endTick', 0)}]" if lint_active else ""
+
+        if lint_active:
+            self.var_lint_status.set(
+                f"Linting movie from T0: T{lint.get('currentTick', 0)} / T{lint.get('endTick', 0)}..."
+            )
+        elif self._lint_was_active and lint.get("hasReport"):
+            self._fetch_lint_report_async()
+        self._lint_was_active = lint_active
+
+        self.var_telemetry_line.set(
+            f"[{mode}] {speed}  |  T{tick} ({mins:02d}:{rem:05.2f})  |  Map: {map_name}  |  "
+            f"Seed: {seed}  |  Movie: {mv_mode} ({mv_cmds} cmds, RR:{rr}, Staged:{staged})"
+            f"{seek_str}{lint_str}{outcome}{exp_str}"
+        )
+        toast = st.get("toast")
+        if toast:
+            toast_str = str(toast)
+            if time.monotonic() >= self._local_toast_until:
+                if toast_str != self._last_remote_toast:
+                    self.var_toast.set(toast_str)
+            self._last_remote_toast = toast_str
+        else:
+            self._last_remote_toast = ""
+
+        gz = st.get("greenzone") or {}
+        gz_ticks = [int(t) for t in (gz.get("ticks") or [])]
+        self._last_gz_ticks = gz_ticks
+        gz_mb = float(gz.get("totalBytes", 0)) / (1024.0 * 1024.0)
+        self.var_gz_info.set(
+            f"GZ: {gz.get('size', 0)} snaps ({gz_mb:.2f} MB) | "
+            f"Avg S/L: {float(gz.get('avgSaveMs', 0.0)):.1f}/{float(gz.get('avgLoadMs', 0.0)):.1f} ms"
+        )
+
+        slots = st.get("savestateSlots") or []
+        for idx, btn in enumerate(self._slot_buttons):
+            if idx < len(slots) and slots[idx].get("occupied"):
+                btn.configure(text=f"L{idx + 1}:T{slots[idx].get('tick', 0)}")
+            else:
+                btn.configure(text=f"L{idx + 1}:---")
+
+        self._redraw_timelines()
+
+        if in_match and map_name and map_name != self._last_branch_map:
+            self._last_branch_map = map_name
+            self._refresh_branches()
+
+        if mv_cmds != self._last_movie_cmd_count:
+            self._last_movie_cmd_count = mv_cmds
+            if not self._opt_running:
+                self._refresh_movie_async()
+
+    def _apply_movie(self, mv: dict[str, Any]) -> None:
+        if not isinstance(mv, dict):
+            return
+        self.movie_header = mv.get("header")
+        self.movie_commands = list(mv.get("commands") or [])
+        self._last_movie_cmd_count = len(self.movie_commands)
+        self._refresh_command_table()
+
+    # ------------------------------------------------------------------
+    # Transport & Memory Watch Handlers
+    # ------------------------------------------------------------------
+
+    def _on_speed_selected(self, _event: tk.Event[Any]) -> None:
+        val = self.var_speed.get()
+        if val == "TURBO":
+            self._rpc_async("control.setTurbo", {"enabled": True})
+        else:
+            try:
+                mult = float(val.rstrip("x"))
+                self._rpc_async("control.setSpeed", {"multiplier": mult})
+            except ValueError:
+                pass
+
+    def _on_movie_mode_selected(self, _event: tk.Event[Any]) -> None:
+        mode = self.var_movie_mode.get()
+        self._rpc_async("movie.setMode", {"mode": mode}, refresh_movie=True)
+
+    def _capture_hash(self) -> None:
+        self._rpc_async("hash.capture")
+
+    def _export_replay(self) -> None:
+        path = filedialog.asksaveasfilename(
+            title="Export Vanilla .replay",
+            defaultextension=".replay",
+            filetypes=[("Rusted Warfare Replay", "*.replay"), ("All Files", "*.*")],
+        )
+        if not path:
+            return
+        self._rpc_async("replay.exportMovie", {"path": path})
+
+    def _render_memory_tables(self) -> None:
+        self.unit_tree.delete(*self.unit_tree.get_children())
+        flt = self.var_mem_filter.get().strip().lower()
+        for u in self.last_units:
+            uid = u.get("id", "")
+            tag = u.get("tag", "")
+            utype = u.get("type", "")
+            if flt and flt not in f"{uid} {tag} {utype}".lower():
+                continue
+            hp = f"{float(u.get('hp', 0)):.0f}/{float(u.get('maxHp', 0)):.0f}"
+            sh = (
+                f"{float(u.get('shield', 0)):.0f}/{float(u.get('maxShield', 0)):.0f}"
+                if float(u.get("maxShield", 0)) > 0
+                else "-"
+            )
+            en = f"{float(u.get('energy', 0)):.1f}"
+            bld = f"{float(u.get('buildProgress', 1.0)) * 100.0:.0f}%"
+            cd = f"{float(u.get('cooldown', 0.0)):.1f}"
+            pos = f"({float(u.get('x', 0)):.0f}, {float(u.get('y', 0)):.0f})"
+            sel = "*" if u.get("selected") else ""
+            self.unit_tree.insert("", "end", values=(uid, tag, utype, u.get("team", 0), pos, hp, sh, en, bld, cd, sel))
+
+        self.team_tree.delete(*self.team_tree.get_children())
+        for t in self.last_teams:
+            role = "PLAYER" if t.get("isPlayer") else ("AI" if t.get("isAi") else "NEUTRAL")
+            base_t = f"{float(t['aiBaseAccum']):.1f}" if "aiBaseAccum" in t else "-"
+            strat_t = f"{float(t['aiStratCooldown']):.1f}" if "aiStratCooldown" in t else "-"
+            defeated = str(t.get("aiDefeated", "-")) if "aiDefeated" in t else "-"
+            self.team_tree.insert(
+                "",
+                "end",
+                values=(
+                    t.get("teamId", 0),
+                    role,
+                    f"${float(t.get('credits', 0.0)):.1f}",
+                    t.get("unitCount", 0),
+                    t.get("peakUnits", 0),
+                    t.get("aiDifficulty", 0),
+                    base_t,
+                    strat_t,
+                    defeated,
+                ),
+            )
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._launch_poll_cancel.set()
+        self._opt_cancel_event.set()
+        self._disconnect()
+        self._ui_handlers.clear()
+        try:
+            if self.root.winfo_exists():
+                for after_id in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+                    try:
+                        self.root.after_cancel(after_id)
+                    except tk.TclError:
+                        pass
+                self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def _on_close(self) -> None:
+        self.close()
+
+    def run(self) -> None:
+        self.root.mainloop()

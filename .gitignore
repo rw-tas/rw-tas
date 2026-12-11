@@ -1,0 +1,36 @@
+# Build & binary outputs
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.class
+.gradle/
+**/build/
+**/out/
+dist/
+
+# Logs & local TAS runs
+logs/
+*.log
+*.replay
+*.rwreplay
+*.rwsave
+rwtas-launcher.json
+runs/
+captures/
+
+# Python
+.venv/
+venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDEs & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

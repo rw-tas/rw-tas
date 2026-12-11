@@ -1,0 +1,257 @@
+"""Named Branches tab and static branch diff launcher mixin for TAStudio."""
+
+from __future__ import annotations
+
+import copy
+import queue
+import threading
+import tkinter as tk
+from tkinter import messagebox, simpledialog, ttk
+from typing import TYPE_CHECKING, Any
+
+from ..branches import BranchInfo, BranchManager
+from ..rwtas_client import RwTasClient
+from ..rwtas_format import RwtasMovie
+from .dialogs import BranchDiffDialog
+
+
+class BranchesMixin:
+    """Provides the disk-backed Named Branches tab and static Branch Diff dialog launcher."""
+
+    root: tk.Tk
+    notebook: ttk.Notebook
+    _ui_queue: queue.Queue[tuple[str, Any]]
+    client: RwTasClient | None
+    latest_state: dict[str, Any]
+    movie_commands: list[dict[str, Any]]
+    movie_header: dict[str, Any] | None
+    offline_movie: RwtasMovie | None
+    branch_manager: BranchManager
+    branches: list[BranchInfo]
+    var_toast: tk.StringVar
+    branch_tree: ttk.Treeview
+
+    if TYPE_CHECKING:
+
+        def _push_undo(self, label: str, before_commands: list[dict[str, Any]] | None = None) -> None:
+            return None
+
+        def _refresh_command_table(self) -> None:
+            return None
+
+    def _build_branches_tab(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(tab, text="Named Branches")
+
+        bar = ttk.Frame(tab)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="+ Save Branch", style="Accent.TButton", command=self._save_branch_dialog).pack(
+            side="left", padx=2
+        )
+        ttk.Button(bar, text="Load & Seek", command=lambda: self._load_selected_branch(seek_to_saved=True)).pack(
+            side="left", padx=2
+        )
+        ttk.Button(bar, text="Load @T0", command=lambda: self._load_selected_branch(seek_to_saved=False)).pack(
+            side="left", padx=2
+        )
+        ttk.Button(bar, text="Rename", command=self._rename_selected_branch).pack(side="left", padx=2)
+        ttk.Button(bar, text="Delete", command=self._delete_selected_branch).pack(side="left", padx=2)
+        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
+        ttk.Button(bar, text="Compare / Diff...", command=self._open_branch_diff_dialog).pack(side="left", padx=2)
+        ttk.Button(bar, text="Refresh", command=self._refresh_branches).pack(side="left", padx=2)
+
+        cols = ("name", "tick", "igt", "cmds", "rr", "sha", "saved", "notes")
+        frm = ttk.Frame(tab)
+        frm.pack(fill="both", expand=True)
+        self.branch_tree = ttk.Treeview(frm, columns=cols, show="headings", selectmode="browse")
+        specs = [
+            ("name", "Branch Name", 180),
+            ("tick", "Saved Tick", 85),
+            ("igt", "IGT", 80),
+            ("cmds", "Cmds", 60),
+            ("rr", "RR", 50),
+            ("sha", "SHA-256", 120),
+            ("saved", "Saved UTC", 150),
+            ("notes", "Notes", 280),
+        ]
+        for key, label, width in specs:
+            self.branch_tree.heading(key, text=label)
+            self.branch_tree.column(key, width=width, anchor="w")
+        sb = ttk.Scrollbar(frm, orient="vertical", command=self.branch_tree.yview)
+        self.branch_tree.configure(yscrollcommand=sb.set)
+        self.branch_tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.branch_tree.bind("<Double-1>", lambda _e: self._load_selected_branch(seek_to_saved=True))
+
+    def _active_map_name(self) -> str:
+        m = str(self.latest_state.get("mapName", "") or "")
+        if not m and isinstance(self.movie_header, dict):
+            m = str(self.movie_header.get("mapName", "") or "")
+        return m or "default_map"
+
+    def _refresh_branches(self) -> None:
+        self.branches = self.branch_manager.list_branches(self._active_map_name())
+        self.branch_tree.delete(*self.branch_tree.get_children())
+        for idx, b in enumerate(self.branches):
+            self.branch_tree.insert(
+                "",
+                "end",
+                iid=str(idx),
+                values=(
+                    b.name,
+                    b.tick,
+                    f"{b.igt_ms / 1000.0:.2f}s",
+                    b.command_count,
+                    b.rerecord_count,
+                    b.combined_sha256[:12] if b.combined_sha256 else "-",
+                    b.saved_utc,
+                    b.notes,
+                ),
+            )
+
+    def _selected_branch(self) -> BranchInfo | None:
+        sel = self.branch_tree.selection()
+        if not sel:
+            return None
+        try:
+            idx = int(sel[0])
+            return self.branches[idx] if 0 <= idx < len(self.branches) else None
+        except ValueError:
+            return None
+
+    def _save_branch_dialog(self) -> None:
+        name = simpledialog.askstring("Save Named Branch", "Branch name (e.g. 'Early Hover Rush'):", parent=self.root)
+        if not name or not name.strip():
+            return
+        notes = simpledialog.askstring("Branch Notes", "Optional notes:", initialvalue="", parent=self.root) or ""
+        map_name = self._active_map_name()
+
+        cli = self.client
+        if cli is not None and cli.connected:
+
+            def worker() -> None:
+                try:
+                    mv = cli.get_movie()
+                    if not mv.get("hasMovie") or not mv.get("header"):
+                        raise RuntimeError("No active .rwtas movie to save as a branch")
+                    st = cli.get_state()
+                    h = cli.capture_hash() if st.get("inMatch") else {}
+                    movie = RwtasMovie(
+                        header=dict(mv["header"]),
+                        units=list(mv.get("units") or []),
+                        commands=list(mv.get("commands") or []),
+                    )
+                    info = self.branch_manager.save_branch(
+                        name=name,
+                        map_name=map_name,
+                        movie=movie,
+                        tick=int(st.get("tick", 0)),
+                        igt_ms=int(st.get("igtMs", 0)),
+                        combined_sha256=str(h.get("combinedSha256", "")),
+                        notes=notes,
+                    )
+                    self._ui_queue.put(("branch_saved", info))
+                except Exception as exc:
+                    self._ui_queue.put(("rpc_err", ("branch.save", str(exc))))
+
+            threading.Thread(target=worker, daemon=True).start()
+        elif self.offline_movie is not None:
+            info = self.branch_manager.save_branch(
+                name=name,
+                map_name=map_name,
+                movie=self.offline_movie,
+                tick=int(self.offline_movie.header.get("totalTicks", 0)),
+                notes=notes,
+            )
+            self._refresh_branches()
+            self.var_toast.set(f"Saved offline branch '{info.name}'")
+
+    def _load_selected_branch(self, seek_to_saved: bool = True) -> None:
+        br = self._selected_branch()
+        if br is None:
+            return
+        self._push_undo(f"Load Branch '{br.name}'")
+        cli = self.client
+        if cli is not None and cli.connected:
+
+            def worker() -> None:
+                try:
+                    mv = cli.load_movie(br.movie_path)
+                    self._ui_queue.put(("movie", mv))
+                    if seek_to_saved and br.tick > 0:
+                        cli.seek_to_tick(br.tick, force_reload=True, reload_before_tick=0)
+                    else:
+                        cli.rewind_tick_zero()
+                    self._ui_queue.put(
+                        ("rpc_ok", ("branch.load", {"name": br.name, "tick": br.tick if seek_to_saved else 0}))
+                    )
+                except Exception as exc:
+                    self._ui_queue.put(("rpc_err", ("branch.load", str(exc))))
+
+            threading.Thread(target=worker, daemon=True).start()
+        else:
+            self.offline_movie = self.branch_manager.load_branch_movie(br)
+            self.movie_header = self.offline_movie.header
+            self.movie_commands = list(self.offline_movie.commands)
+            self._refresh_command_table()
+            self.var_toast.set(f"Loaded offline branch '{br.name}'")
+
+    def _rename_selected_branch(self) -> None:
+        br = self._selected_branch()
+        if br is None:
+            return
+        new_name = simpledialog.askstring("Rename Branch", "New branch name:", initialvalue=br.name, parent=self.root)
+        if not new_name or not new_name.strip():
+            return
+        new_notes = simpledialog.askstring("Branch Notes", "Notes:", initialvalue=br.notes, parent=self.root)
+        self.branch_manager.rename_branch(self._active_map_name(), br.slug, new_name, new_notes)
+        self._refresh_branches()
+
+    def _delete_selected_branch(self) -> None:
+        br = self._selected_branch()
+        if br is None:
+            return
+        if not messagebox.askyesno("Delete Branch", f"Delete branch '{br.name}' from disk?", parent=self.root):
+            return
+        self.branch_manager.delete_branch(self._active_map_name(), br.slug)
+        self._refresh_branches()
+
+    def _current_timeline_branch_info(self) -> BranchInfo:
+        st = self.latest_state or {}
+        mv = st.get("movie") or {}
+        hdr = self.movie_header or {}
+        return BranchInfo(
+            name="<Current Timeline>",
+            slug="__current__",
+            map_name=self._active_map_name(),
+            tick=int(st.get("tick", hdr.get("totalTicks", 0)) or 0),
+            igt_ms=int(st.get("igtMs", 0) or 0),
+            total_ticks=int(mv.get("totalTicks", hdr.get("totalTicks", 0)) or 0),
+            command_count=len(self.movie_commands),
+            rerecord_count=int(mv.get("rerecordCount", hdr.get("rerecordCount", 0)) or 0),
+            combined_sha256="",
+            saved_utc="live",
+            notes="Active in-memory timeline",
+            movie_path="",
+        )
+
+    def _open_branch_diff_dialog(self) -> None:
+        if not self.branches:
+            self._refresh_branches()
+        if not self.branches:
+            self.var_toast.set("Save at least one named branch first to compare.")
+            return
+        selected = self._selected_branch() or self.branches[0]
+        BranchDiffDialog(
+            parent=self.root,
+            branch_manager=self.branch_manager,
+            branches=list(self.branches),
+            current_info=self._current_timeline_branch_info(),
+            current_commands=copy.deepcopy(self.movie_commands),
+            initial_left_name=selected.name,
+            initial_right_name=(
+                self.branches[1].name
+                if len(self.branches) >= 2 and selected.name == self.branches[0].name
+                else "<Current Timeline>"
+            ),
+        )

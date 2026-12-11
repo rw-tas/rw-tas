@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Portable + Lite Release ZIPs
+    runs-on: windows-latest
+
+    steps:
+      - name: Configure Git LF line endings
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version & tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".TrimStart('v')
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart('v')
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Build Java agent & run strict quality gates
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./gradlew.bat build jacocoTestReport spotlessCheck --console=plain
+
+      - name: Setup Official CPython 3.12 (with Tkinter)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Configure Tcl/Tk library paths
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pyBase = (python -c "import sys; print(sys.base_prefix)").Trim()
+          $tclLib = Join-Path $pyBase "tcl\tcl8.6"
+          $tkLib = Join-Path $pyBase "tcl\tk8.6"
+          if (-not (Test-Path (Join-Path $tclLib "init.tcl"))) {
+            throw "Missing init.tcl under $tclLib"
+          }
+          if (-not (Test-Path (Join-Path $tkLib "tk.tcl"))) {
+            throw "Missing tk.tcl under $tkLib"
+          }
+          "TCL_LIBRARY=$tclLib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TK_LIBRARY=$tkLib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Configured TCL_LIBRARY=$tclLib"
+          Write-Host "Configured TK_LIBRARY=$tkLib"
+
+      - name: Run Python dev checks & tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          ruff check companion
+          mypy
+          vulture companion --min-confidence 80 --exclude "companion/examples"
+          pytest --cov=companion --cov-report=term
+
+      - name: Build Portable Official CPython ZIP, Lite ZIP & SHA256SUMS
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pyBase = (python -c "import sys; print(sys.base_prefix)").Trim()
+          ./scripts/build-release.ps1 -Version "${{ steps.meta.outputs.version }}" -PythonBaseDir $pyBase -SkipBuild
+
+      - name: Publish GitHub Release as github-actions[bot]
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $portableZip = "dist/RW-TAS-v$ver-Windows-Portable.zip"
+          $liteZip = "dist/RW-TAS-v$ver-Lite.zip"
+          $sums = "dist/SHA256SUMS.txt"
+
+          $notesTemplate = @'
+          ## RW-TAS __TAG__ (Windows PC — Steam Rusted Warfare v1.15)
+
+          > **Developer Respect & Compliance Notice:** Unofficial, clean-room, strictly singleplayer-only fan project (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0). Zero game assets, zero Steam directory edits, hard-disabled in multiplayer.
+
+          ### Downloads
+          - **`RW-TAS-v__VER__-Windows-Portable.zip`** *(Recommended)* — Self-contained bundle including unmodified official CPython + Tkinter, `rw-tas-agent.jar`, TAStudio Companion, and `Launch-RW-TAS.bat`. Extract outside your Steam folder and double-click `Launch-RW-TAS.bat`.
+          - **`RW-TAS-v__VER__-Lite.zip`** — Compact package (< 1 MB) for users with system Python `3.10+` & Tkinter installed.
+          - **`SHA256SUMS.txt`** — SHA-256 verification checksums for both archives.
+
+          See `CHANGELOG.md` and `README.md` for full details.
+          '@
+          $notes = $notesTemplate.Replace('__TAG__', $tag).Replace('__VER__', $ver)
+
+          gh release create $tag $portableZip $liteZip $sums `
+            --title "RW-TAS $tag" `
+            --notes $notes
