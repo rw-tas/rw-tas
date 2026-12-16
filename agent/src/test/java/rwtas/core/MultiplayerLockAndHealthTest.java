@@ -286,13 +286,15 @@ class MultiplayerLockAndHealthTest {
                     "control.step", "control.setSpeed", "control.setTurbo", "control.dismissModal",
                     "savestate.saveSlot", "savestate.loadSlot", "savestate.rewindGreenzone",
                     "savestate.rewindTickZero", "savestate.loadGreenzoneTick", "savestate.captureGreenzone",
-                    "memory.units", "memory.teams", "hash.capture",
+                    "memory.units", "memory.teams", "memory.map", "hash.capture",
                     "seek.toTick", "seek.cancel",
                     "movie.get", "movie.setMode", "movie.startRecording", "movie.save", "movie.load",
                     "movie.clearStaged", "movie.addCommand", "movie.addCommands", "movie.updateCommand",
                     "movie.deleteCommand", "movie.shiftCommands", "movie.replaceAll",
                     "movie.verify", "movie.remap", "movie.lintReport", "movie.applyLint", "movie.lintCancel",
-                    "replay.exportMovie", "replay.abortExport"
+                    "replay.exportMovie", "replay.abortExport",
+                    "hotkeys.get", "hotkeys.set",
+                    "overlay.getConfig", "overlay.setConfig"
             };
             int id = 10;
             for (String method : blockedMethods) {

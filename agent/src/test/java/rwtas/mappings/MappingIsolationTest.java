@@ -47,6 +47,11 @@ class MappingIsolationTest {
             "setColor",
             "fillRect",
             "drawRect",
+            "drawLine",
+            "drawOval",
+            "fillOval",
+            "setLineWidth",
+            "resetLineWidth",
             "drawString"
     ));
 

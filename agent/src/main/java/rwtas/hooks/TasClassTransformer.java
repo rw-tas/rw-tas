@@ -630,12 +630,13 @@ public final class TasClassTransformer implements ClassFileTransformer {
     }
 
     // -------------------------------------------------------------------------
-    // 5b. SettingsEngine (Suppress preferences.ini Writes in Read-Only Verify Mode)
+    // 5b. SettingsEngine (Suppress preferences.ini Writes & Optional Windowed Override)
     // -------------------------------------------------------------------------
     private byte[] transformSettingsEngine(ClassLoader loader, byte[] originalBytes) {
         ClassReader cr = new ClassReader(originalBytes);
         ClassWriter cw = new SafeClassWriter(cr, ClassWriter.COMPUTE_FRAMES, loader);
-        final int[] sites = new int[]{0};
+        final int[] saveSites = new int[]{0};
+        final int[] loadSites = new int[]{0};
 
         ClassVisitor cv = new ClassVisitor(ASM_API, cw) {
             @Override
@@ -643,7 +644,7 @@ public final class TasClassTransformer implements ClassFileTransformer {
                 MethodVisitor mv = super.visitMethod(access, name, desc, sig, ex);
                 if (Rw115Mappings.METHOD_SETTINGS_SAVE_TO_FS.equals(name)
                         && Rw115Mappings.DESC_SETTINGS_SAVE_TO_FS.equals(desc)) {
-                    sites[0]++;
+                    saveSites[0]++;
                     return new MethodVisitor(ASM_API, mv) {
                         @Override
                         public void visitCode() {
@@ -657,16 +658,36 @@ public final class TasClassTransformer implements ClassFileTransformer {
                         }
                     };
                 }
+                if (Rw115Mappings.METHOD_SETTINGS_LOAD_FROM_FS.equals(name)
+                        && Rw115Mappings.DESC_SETTINGS_LOAD_FROM_FS.equals(desc)) {
+                    loadSites[0]++;
+                    return new MethodVisitor(ASM_API, mv) {
+                        @Override
+                        public void visitInsn(int opcode) {
+                            if (opcode == Opcodes.RETURN) {
+                                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                                mv.visitMethodInsn(
+                                        Opcodes.INVOKESTATIC,
+                                        HOOKS_OWNER,
+                                        "onSettingsLoaded",
+                                        "(Ljava/lang/Object;)V",
+                                        false);
+                            }
+                            super.visitInsn(opcode);
+                        }
+                    };
+                }
                 return mv;
             }
         };
 
         cr.accept(cv, ClassReader.SKIP_FRAMES);
-        hookHealth.recordHookCount("SettingsEngine.saveToFs", sites[0], 1);
-        if (sites[0] != 1) {
+        hookHealth.recordHookCount("SettingsEngine.saveToFs", saveSites[0], 1);
+        hookHealth.recordHookCount("SettingsEngine.loadFromFs", loadSites[0], 1);
+        if (saveSites[0] != 1 || loadSites[0] != 1) {
             hookHealth.logLoudWarningIfUnhealthy();
         }
-        TasLogger.info("Instrumented SettingsEngine read-only save guard.");
+        TasLogger.info("Instrumented SettingsEngine read-only save guard & windowed override.");
         return cw.toByteArray();
     }
 

@@ -49,8 +49,8 @@ public final class TasLogger {
         }
     }
 
-    /** Hard boundary guard: never allow TasLogger to write into a Steam / game-lib.jar install directory. */
-    static boolean isInsideReadOnlyGameInstallDir(File target) {
+    /** Hard boundary guard: never allow TasLogger or config writers into a Steam / game-lib.jar install directory. */
+    public static boolean isInsideReadOnlyGameInstallDir(File target) {
         if (target == null) {
             return false;
         }

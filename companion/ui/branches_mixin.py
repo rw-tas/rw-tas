@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..branches import BranchInfo, BranchManager
 from ..rwtas_client import RwTasClient
-from ..rwtas_format import RwtasMovie
+from ..rwtas_format import RwtasMovie, checkpoints_list_to_dict
 from .dialogs import BranchDiffDialog
 
 
@@ -25,10 +25,13 @@ class BranchesMixin:
     latest_state: dict[str, Any]
     movie_commands: list[dict[str, Any]]
     movie_header: dict[str, Any] | None
+    movie_checkpoints: dict[str, str]
     offline_movie: RwtasMovie | None
     branch_manager: BranchManager
     branches: list[BranchInfo]
     var_toast: tk.StringVar
+    var_branch_map_filter: tk.StringVar
+    cb_branch_map: ttk.Combobox
     branch_tree: ttk.Treeview
 
     if TYPE_CHECKING:
@@ -59,20 +62,28 @@ class BranchesMixin:
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
         ttk.Button(bar, text="Compare / Diff...", command=self._open_branch_diff_dialog).pack(side="left", padx=2)
         ttk.Button(bar, text="Refresh", command=self._refresh_branches).pack(side="left", padx=2)
+        ttk.Label(bar, text="Map:").pack(side="right", padx=(6, 2))
+        self.var_branch_map_filter = tk.StringVar(self.root, value="(All Maps)")
+        self.cb_branch_map = ttk.Combobox(
+            bar, textvariable=self.var_branch_map_filter, values=["(All Maps)"], state="readonly", width=34
+        )
+        self.cb_branch_map.pack(side="right")
+        self.cb_branch_map.bind("<<ComboboxSelected>>", lambda _e: self._refresh_branches(preserve_filter=True))
 
-        cols = ("name", "tick", "igt", "cmds", "rr", "sha", "saved", "notes")
+        cols = ("name", "map", "tick", "igt", "cmds", "rr", "sha", "saved", "notes")
         frm = ttk.Frame(tab)
         frm.pack(fill="both", expand=True)
         self.branch_tree = ttk.Treeview(frm, columns=cols, show="headings", selectmode="browse")
         specs = [
-            ("name", "Branch Name", 180),
-            ("tick", "Saved Tick", 85),
-            ("igt", "IGT", 80),
-            ("cmds", "Cmds", 60),
-            ("rr", "RR", 50),
-            ("sha", "SHA-256", 120),
-            ("saved", "Saved UTC", 150),
-            ("notes", "Notes", 280),
+            ("name", "Branch Name", 165),
+            ("map", "Map", 170),
+            ("tick", "Saved Tick", 80),
+            ("igt", "IGT", 72),
+            ("cmds", "Cmds", 55),
+            ("rr", "RR", 45),
+            ("sha", "SHA-256", 110),
+            ("saved", "Saved UTC", 140),
+            ("notes", "Notes", 220),
         ]
         for key, label, width in specs:
             self.branch_tree.heading(key, text=label)
@@ -82,6 +93,7 @@ class BranchesMixin:
         self.branch_tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.branch_tree.bind("<Double-1>", lambda _e: self._load_selected_branch(seek_to_saved=True))
+        self._refresh_branches()
 
     def _active_map_name(self) -> str:
         m = str(self.latest_state.get("mapName", "") or "")
@@ -89,8 +101,31 @@ class BranchesMixin:
             m = str(self.movie_header.get("mapName", "") or "")
         return m or "default_map"
 
-    def _refresh_branches(self) -> None:
-        self.branches = self.branch_manager.list_branches(self._active_map_name())
+    def _has_active_map(self) -> bool:
+        m = str(self.latest_state.get("mapName", "") or "")
+        if not m and isinstance(self.movie_header, dict):
+            m = str(self.movie_header.get("mapName", "") or "")
+        return bool(m.strip())
+
+    def _refresh_branches(self, preserve_filter: bool = False) -> None:
+        known_maps = self.branch_manager.list_maps()
+        active_map = self._active_map_name() if self._has_active_map() else ""
+        choices = ["(All Maps)"] + list(known_maps)
+        if active_map and active_map not in choices:
+            choices.append(active_map)
+        if hasattr(self, "cb_branch_map"):
+            self.cb_branch_map.configure(values=choices)
+        if not preserve_filter and hasattr(self, "var_branch_map_filter"):
+            if active_map:
+                self.var_branch_map_filter.set(active_map)
+            else:
+                self.var_branch_map_filter.set("(All Maps)")
+
+        selected_filter = self.var_branch_map_filter.get() if hasattr(self, "var_branch_map_filter") else ""
+        if not selected_filter or selected_filter == "(All Maps)":
+            self.branches = self.branch_manager.list_all_branches()
+        else:
+            self.branches = self.branch_manager.list_branches(selected_filter)
         self.branch_tree.delete(*self.branch_tree.get_children())
         for idx, b in enumerate(self.branches):
             self.branch_tree.insert(
@@ -99,6 +134,7 @@ class BranchesMixin:
                 iid=str(idx),
                 values=(
                     b.name,
+                    b.map_name,
                     b.tick,
                     f"{b.igt_ms / 1000.0:.2f}s",
                     b.command_count,
@@ -193,6 +229,7 @@ class BranchesMixin:
             self.offline_movie = self.branch_manager.load_branch_movie(br)
             self.movie_header = self.offline_movie.header
             self.movie_commands = list(self.offline_movie.commands)
+            self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
             self._refresh_command_table()
             self.var_toast.set(f"Loaded offline branch '{br.name}'")
 
@@ -204,8 +241,8 @@ class BranchesMixin:
         if not new_name or not new_name.strip():
             return
         new_notes = simpledialog.askstring("Branch Notes", "Notes:", initialvalue=br.notes, parent=self.root)
-        self.branch_manager.rename_branch(self._active_map_name(), br.slug, new_name, new_notes)
-        self._refresh_branches()
+        self.branch_manager.rename_branch(br.map_name, br.slug, new_name, new_notes)
+        self._refresh_branches(preserve_filter=True)
 
     def _delete_selected_branch(self) -> None:
         br = self._selected_branch()
@@ -213,8 +250,8 @@ class BranchesMixin:
             return
         if not messagebox.askyesno("Delete Branch", f"Delete branch '{br.name}' from disk?", parent=self.root):
             return
-        self.branch_manager.delete_branch(self._active_map_name(), br.slug)
-        self._refresh_branches()
+        self.branch_manager.delete_branch(br.map_name, br.slug)
+        self._refresh_branches(preserve_filter=True)
 
     def _current_timeline_branch_info(self) -> BranchInfo:
         st = self.latest_state or {}

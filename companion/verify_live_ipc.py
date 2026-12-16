@@ -309,12 +309,66 @@ def main() -> int:
         assert int(rpt2.get("checkpointMismatchCount", -1)) == 0, f"Expected 0 cp mismatches: {rpt2.get('checkpoints')}"
         assert int(rpt2.get("checkpointCheckedCount", 0)) >= 2, f"Expected >= 2 verified checkpoints: {rpt2.get('checkpoints')}"
 
+        # 12. Post-v1.0 Backlog Live IPC Verification (Hotkeys, HUD Overlay, Tactical Minimap, Sidecar Hash, Cross-Seed ReplaceAll):
+        hk_orig = client.get_hotkeys()
+        assert hk_orig.get("preset") and isinstance(hk_orig.get("bindings"), dict), f"Bad hotkeys.get: {hk_orig}"
+        hk_qwertz = client.set_hotkeys(preset="QWERTZ", bindings={"overlay_toggle": "F12"}, save=False)
+        assert hk_qwertz.get("ok") is True and hk_qwertz.get("preset") == "QWERTZ", f"Bad hotkeys.set: {hk_qwertz}"
+        assert (hk_qwertz.get("bindings") or {}).get("overlay_toggle") == "F12", f"Expected F12 binding: {hk_qwertz}"
+        assert int((hk_qwertz.get("scanCodes") or {}).get("overlay_toggle", -1)) == 88, f"Expected F12=88: {hk_qwertz}"
+        client.set_hotkeys(preset="US", save=False)
+
+        ov_set = client.set_overlay_config(waypoint_overlay=True, lookahead_ticks=240)
+        assert ov_set.get("ok") is True and ov_set.get("waypointOverlay") is True and int(ov_set.get("lookaheadTicks", 0)) == 240
+        ov_get = client.get_overlay_config()
+        assert ov_get.get("waypointOverlay") is True and int(ov_get.get("lookaheadTicks", 0)) == 240
+        client.set_overlay_config(waypoint_overlay=False, lookahead_ticks=300)
+
+        mm_res = client.get_map(max_grid_dim=48)
+        assert float(mm_res.get("worldWidth", 0)) > 0 and float(mm_res.get("worldHeight", 0)) > 0, f"Bad map bounds: {mm_res}"
+        cols = int(mm_res.get("gridW", 0))
+        rows = int(mm_res.get("gridH", 0))
+        terrain = str(mm_res.get("terrain", ""))
+        assert cols > 0 and rows > 0 and len(terrain) == cols * rows, f"Bad map terrain grid: {cols}x{rows} len={len(terrain)}"
+        cam = mm_res.get("camera") or {}
+        assert float(cam.get("effectiveZoom", 0)) > 0, f"Bad camera telemetry: {cam}"
+
+        u_no_trees = client.get_units(limit=800, exclude_trees=True).get("units", [])
+        assert len(u_no_trees) > 0 and all(not u.get("isTree") for u in u_no_trees), "excludeTrees failed to filter trees"
+
+        h_sc = client.capture_hash(include_sidecar=True)
+        assert h_sc.get("rngState") and h_sc.get("sidecarSummary"), f"Missing sidecar summary: {h_sc}"
+        sc_map = h_sc.get("sidecar") or {}
+        assert int(sc_map.get("liveUnitOrderCount", 0)) > 0 and isinstance(sc_map.get("teams"), list), f"Bad sidecar map: {sc_map}"
+
+        # Cross-seed movie.replaceAll + restore (for Cross-Seed Undo after Load Branch)
+        mv_pre = client.get_movie()
+        orig_hdr = mv_pre.get("header") or {}
+        orig_seed = int(orig_hdr.get("initialSeed", 12345))
+        orig_cmds = list(mv_pre.get("commands") or [])
+        rep_seed = client.replace_all_commands(
+            orig_cmds,
+            increment_rerecord=False,
+            auto_resync=False,
+            initial_seed=orig_seed + 777,
+            checkpoints={"60": "deadbeef"},
+        )
+        assert rep_seed.get("ok") is True and rep_seed.get("headerChanged") is True, f"Expected headerChanged: {rep_seed}"
+        mv_post = client.get_movie()
+        assert int((mv_post.get("header") or {}).get("initialSeed", -1)) == orig_seed + 777
+        client.replace_all_commands(
+            orig_cmds,
+            increment_rerecord=False,
+            auto_resync=False,
+            initial_seed=orig_seed,
+        )
+
         print(
             f"[IPC] PASS: Live WebSocket IPC, Memory Watch, Scripting, Slot S/L, Exact-Tick Seek (T143/T83/T143), "
             f"Edit Auto-Resync, Phase 10A Greenzone Preservation (@T65 pinned), Phase 9 Optimizer Sweep "
             f"({opt_res.baseline_score:.1f} -> {opt_res.best.score:.1f}, trials={len(opt_res.trials)}, "
-            f"T160={h160_best['combinedSha256'][:12]}), & Phase 8 Lint/Remap (999999->{first_unit['id']} symbolic_tag, "
-            f"{rpt2.get('checkpointCheckedCount')} CPs verified) 100% bit-exact"
+            f"T160={h160_best['combinedSha256'][:12]}), Phase 8 Lint/Remap (999999->{first_unit['id']} symbolic_tag, "
+            f"{rpt2.get('checkpointCheckedCount')} CPs verified), & v1.1/v1.2 Hotkeys/Overlay/Minimap({cols}x{rows})/Sidecar/CrossSeed 100% bit-exact"
         )
         return 0
     finally:

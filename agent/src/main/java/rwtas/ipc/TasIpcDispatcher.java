@@ -5,6 +5,8 @@ import rwtas.core.SeekController;
 import rwtas.core.TasRuntime;
 import rwtas.core.TickController;
 import rwtas.determinism.StateHasher;
+import rwtas.hud.HotkeyConfig;
+import rwtas.hud.SlickHudOverlay;
 import rwtas.movie.MinimalJson;
 import rwtas.movie.MovieHeader;
 import rwtas.movie.MovieLinter;
@@ -18,6 +20,7 @@ import rwtas.replay.ReplayExporter;
 import rwtas.savestate.GreenzoneBuffer;
 import rwtas.savestate.Savestate;
 import rwtas.savestate.SavestateManager;
+import rwtas.savestate.SavestateSidecar;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -95,6 +98,12 @@ final class TasIpcDispatcher {
         }
         if (method.startsWith("replay.")) {
             return handleReplay(method, params, engine, runtime, inMatch);
+        }
+        if (method.startsWith("hotkeys.")) {
+            return handleHotkeys(method, params, runtime);
+        }
+        if (method.startsWith("overlay.")) {
+            return handleOverlay(method, params, runtime);
         }
         throw new RpcException(-32601, "Method not found: " + method);
     }
@@ -220,8 +229,11 @@ final class TasIpcDispatcher {
             if (!ok) {
                 throw new RpcException(-32002, "Failed to load .rwtas movie file");
             }
-            if (inMatch && EngineBridge.getTick(engine) == 0) {
-                runtime.getSavestateManager().captureTickZeroAnchor(engine, runtime.getTasRng());
+            if (inMatch) {
+                runtime.getSavestateManager().getGreenzone().truncateAfter(0);
+                if (EngineBridge.getTick(engine) == 0) {
+                    runtime.getSavestateManager().captureTickZeroAnchor(engine, runtime.getTasRng());
+                }
             }
             runtime.setStatusToast("LOADED .rwtas -> PLAYBACK");
             return buildMovieSnapshot(mm);
@@ -420,8 +432,9 @@ final class TasIpcDispatcher {
         if (MinimalJson.getBoolean(params, "incrementRerecord", false)) {
             movie.incrementRerecordCount();
         }
+        boolean headerChanged = applyOptionalHeaderMetadata(params, movie, engine, runtime, inMatch);
         Integer hintObj = MinimalJson.getNullableInt(params, "earliestEditedTick");
-        int effectiveEditTick = diffTick;
+        int effectiveEditTick = headerChanged ? 0 : diffTick;
         if (effectiveEditTick >= 0 && hintObj != null && hintObj.intValue() >= 0) {
             effectiveEditTick = Math.min(effectiveEditTick, hintObj.intValue());
         }
@@ -434,7 +447,57 @@ final class TasIpcDispatcher {
         res.put("commandCount", Integer.valueOf(movie.getTotalCommandCount()));
         res.put("earliestEditedTick", Integer.valueOf(effectiveEditTick));
         res.put("greenzoneInvalidated", Integer.valueOf(invalidated));
+        res.put("headerChanged", Boolean.valueOf(headerChanged));
+        res.put("initialSeed", Integer.valueOf(movie.getHeader().getInitialSeed()));
+        res.put("aiDifficulty", Integer.valueOf(movie.getHeader().getAiDifficulty()));
         return res;
+    }
+
+    private static boolean applyOptionalHeaderMetadata(
+            Map<String, Object> params,
+            TasMovie movie,
+            Object engine,
+            TasRuntime runtime,
+            boolean inMatch) {
+        MovieHeader header = movie.getHeader();
+        boolean changed = false;
+        Integer newSeed = MinimalJson.getNullableInt(params, "initialSeed");
+        if (newSeed != null && newSeed.intValue() != header.getInitialSeed()) {
+            header.setInitialSeed(newSeed.intValue());
+            changed = true;
+        }
+        Integer newDiff = MinimalJson.getNullableInt(params, "aiDifficulty");
+        if (newDiff != null && newDiff.intValue() != header.getAiDifficulty()) {
+            header.setAiDifficulty(newDiff.intValue());
+            changed = true;
+        }
+        Map<String, Object> cpObj = MinimalJson.getObject(params, "checkpoints");
+        if (cpObj != null) {
+            Map<Integer, String> parsedCps = new LinkedHashMap<Integer, String>();
+            for (Map.Entry<String, Object> e : cpObj.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) {
+                    continue;
+                }
+                try {
+                    int cpTick = Integer.parseInt(e.getKey().trim());
+                    String sha = String.valueOf(e.getValue()).trim();
+                    if (cpTick >= 0 && !sha.isEmpty()) {
+                        parsedCps.put(Integer.valueOf(cpTick), sha);
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Ignore non-numeric checkpoint keys.
+                }
+            }
+            movie.replaceCheckpoints(parsedCps);
+        }
+        if (changed && inMatch && engine != null && EngineBridge.getTick(engine) == 0) {
+            int seed = header.getInitialSeed();
+            EngineBridge.setGlobalSeed(engine, seed);
+            EngineBridge.syncUnlockedAiDifficulty(engine, header.getAiDifficulty());
+            runtime.getTasRng().seed(seed);
+            runtime.getSavestateManager().captureTickZeroAnchor(engine, runtime.getTasRng());
+        }
+        return changed;
     }
 
     private static Object handleMovieLint(
@@ -629,11 +692,12 @@ final class TasIpcDispatcher {
             requireInMatch(inMatch);
             Integer team = MinimalJson.getNullableInt(params, "team");
             boolean selectedOnly = MinimalJson.getBoolean(params, "selectedOnly", false);
+            boolean excludeTrees = MinimalJson.getBoolean(params, "excludeTrees", false);
             int limit = MinimalJson.getInt(params, "limit", 500);
             Map<String, Object> res = new LinkedHashMap<String, Object>();
             res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
             res.put("units", EngineBridge.captureUnitTelemetry(
-                    engine, runtime.getMovieManager().getUnitTracker(), team, selectedOnly, limit));
+                    engine, runtime.getMovieManager().getUnitTracker(), team, selectedOnly, excludeTrees, limit));
             return res;
         }
         if ("memory.teams".equals(method)) {
@@ -643,6 +707,13 @@ final class TasIpcDispatcher {
             res.put("teams", EngineBridge.captureTeamTelemetry(engine));
             return res;
         }
+        if ("memory.map".equals(method)) {
+            requireInMatch(inMatch);
+            int maxDim = MinimalJson.getInt(params, "maxGridDim", 96);
+            Map<String, Object> res = EngineBridge.captureMapTelemetry(engine, maxDim);
+            res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
+            return res;
+        }
         if ("hash.capture".equals(method)) {
             requireInMatch(inMatch);
             StateHasher.Snapshot snap = StateHasher.capture(engine, runtime.getTasRng());
@@ -650,13 +721,23 @@ final class TasIpcDispatcher {
             Map<String, Object> res = new LinkedHashMap<String, Object>();
             res.put("tick", Integer.valueOf(snap.tick));
             res.put("igtMs", Integer.valueOf(snap.igtMs));
+            res.put("globalSeed", Integer.valueOf(snap.globalSeed));
+            res.put("corpseCounter", Integer.valueOf(snap.corpseCounter));
             res.put("saveBytes", Integer.valueOf(snap.saveByteCount));
             res.put("saveSha256", snap.saveSha256);
             res.put("combinedSha256", snap.combinedSha256);
             res.put("replayChecksum", Long.valueOf(snap.replayChecksum));
+            res.put("rngState", Long.toHexString(snap.rngState));
             res.put("rngCalls", Long.valueOf(snap.rngCalls));
             if (MinimalJson.getBoolean(params, "includeDump", false)) {
                 res.put("plainTextDump", EngineBridge.capturePlainTextSave(engine));
+            }
+            if (MinimalJson.getBoolean(params, "includeSidecar", false)) {
+                SavestateSidecar sidecar = EngineBridge.captureSidecar(engine, runtime.getTasRng());
+                if (sidecar != null) {
+                    res.put("sidecarSummary", sidecar.toSummaryString());
+                    res.put("sidecar", sidecar.toTelemetryMap());
+                }
             }
             return res;
         }
@@ -723,6 +804,82 @@ final class TasIpcDispatcher {
         throw new RpcException(-32601, "Method not found: " + method);
     }
 
+    private static Object handleHotkeys(
+            String method,
+            Map<String, Object> params,
+            TasRuntime runtime) throws RpcException {
+        HotkeyConfig hk = runtime.getHotkeyManager().getHotkeyConfig();
+        if ("hotkeys.get".equals(method)) {
+            return hk.toTelemetryMap();
+        }
+        if ("hotkeys.set".equals(method)) {
+            String preset = MinimalJson.getString(params, "preset", null);
+            if (preset != null && !preset.trim().isEmpty()) {
+                if (!hk.applyPreset(preset)) {
+                    throw new RpcException(-32602, "Unknown hotkey preset: " + preset);
+                }
+            }
+            Map<String, Object> bindingsObj = MinimalJson.getObject(params, "bindings");
+            if (bindingsObj != null) {
+                for (Map.Entry<String, Object> entry : bindingsObj.entrySet()) {
+                    HotkeyConfig.Action action = HotkeyConfig.Action.fromKey(entry.getKey());
+                    if (action == null) {
+                        throw new RpcException(-32602, "Unknown hotkey action: " + entry.getKey());
+                    }
+                    Object val = entry.getValue();
+                    if (val instanceof Number) {
+                        hk.setKeyCode(action, ((Number) val).intValue());
+                    } else if (val instanceof String) {
+                        if (!hk.setKeyBySpec(action, (String) val)) {
+                            throw new RpcException(-32602, "Invalid key spec '" + val + "' for " + action.propertyKey);
+                        }
+                    } else {
+                        throw new RpcException(-32602, "Invalid key value for " + action.propertyKey);
+                    }
+                }
+            }
+            boolean saved = false;
+            if (MinimalJson.getBoolean(params, "save", false)) {
+                String path = MinimalJson.getString(params, "file", null);
+                File target = (path != null && !path.trim().isEmpty()) ? new File(path.trim()) : null;
+                saved = hk.saveToFile(target);
+            }
+            runtime.setStatusToast("HOTKEYS UPDATED (" + hk.getPresetName() + ")");
+            Map<String, Object> out = hk.toTelemetryMap();
+            out.put("ok", Boolean.TRUE);
+            out.put("saved", Boolean.valueOf(saved));
+            return out;
+        }
+        throw new RpcException(-32601, "Method not found: " + method);
+    }
+
+    private static Object handleOverlay(
+            String method,
+            Map<String, Object> params,
+            TasRuntime runtime) throws RpcException {
+        SlickHudOverlay hud = runtime.getHudOverlay();
+        if ("overlay.getConfig".equals(method)) {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("waypointOverlay", Boolean.valueOf(hud.isWaypointOverlayEnabled()));
+            out.put("lookaheadTicks", Integer.valueOf(hud.getWaypointOverlayLookaheadTicks()));
+            return out;
+        }
+        if ("overlay.setConfig".equals(method)) {
+            if (params != null && params.containsKey("waypointOverlay")) {
+                hud.setWaypointOverlayEnabled(MinimalJson.getBoolean(params, "waypointOverlay", false));
+            }
+            if (params != null && params.containsKey("lookaheadTicks")) {
+                hud.setWaypointOverlayLookaheadTicks(MinimalJson.getInt(params, "lookaheadTicks", 300));
+            }
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.TRUE);
+            out.put("waypointOverlay", Boolean.valueOf(hud.isWaypointOverlayEnabled()));
+            out.put("lookaheadTicks", Integer.valueOf(hud.getWaypointOverlayLookaheadTicks()));
+            return out;
+        }
+        throw new RpcException(-32601, "Method not found: " + method);
+    }
+
     static boolean isMultiplayerLocked(Object engine, TasRuntime runtime) {
         return runtime.isMultiplayerLocked() || (engine != null && EngineBridge.isMultiplayer(engine));
     }
@@ -759,6 +916,10 @@ final class TasIpcDispatcher {
         out.put("seeking", seekMap);
         out.put("lint", runtime.getMovieLinter().buildStatusSummary());
         out.put("health", runtime.getHookHealth().toTelemetryMap());
+        Map<String, Object> ovlyMap = new LinkedHashMap<String, Object>();
+        ovlyMap.put("waypointOverlay", Boolean.valueOf(runtime.getHudOverlay().isWaypointOverlayEnabled()));
+        ovlyMap.put("lookaheadTicks", Integer.valueOf(runtime.getHudOverlay().getWaypointOverlayLookaheadTicks()));
+        out.put("overlay", ovlyMap);
         return out;
     }
 

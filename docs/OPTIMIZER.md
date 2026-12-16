@@ -30,7 +30,8 @@ The RW-TAS Optimizer (`companion/optimizer.py`, `scripts/run-optimizer.ps1`, and
 
 | Parameter | GUI Label | CLI Flag (`run-optimizer.ps1`) | Description |
 | :--- | :--- | :--- | :--- |
-| **Command Index** | `Cmd Idx` | `-CmdIndex` | 0-based index of the command in the active timeline to perturb. In the GUI, select a row in the **Piano-Roll & Command Timeline** tab and click **Use Selected**. |
+| **Command Index(es)** | `Cmd Idx(s)` | `-CmdIndex` / `-CmdIndices` | Single 0-based index or comma-separated list/ranges (e.g. `0, 2-4`) for joint multi-command optimization. In the GUI, multi-select rows (`Ctrl+Click` / `Shift+Click`) in the Timeline and click **Use Selected** (auto-switches `grid` -> `coordinate_descent` when >1 command is selected). |
+| **Parallel Workers** | `Workers` | `-Workers` (`-Arch`, `-BasePort`) | Number of concurrent RW instances (`1` = connected live window; `2..8` = spawns `N` silent `320x240 -NoSound` RW-TAS worker processes on separate loopback ports via `ParallelWorkerPool`). |
 | **Baseline Tick** | `Baseline T` | `-BaselineTick` | Greenzone rewind point before every trial. Must be `<=` the earliest tick any candidate modifies (e.g., `cmd_tick - 10`, or `0` for full-run optimization). |
 | **Eval Tick** | `Eval T` | `-EvalTick` | Static tick at which to stop and score each candidate. Set to `0` (or check **Until Victory**) to use dynamic Auto-Cutoff mode. |
 | **Until Victory (Auto-Cutoff)** | `Until Victory (Auto-Cutoff)` | `-AutoCutoff` | Runs until Victory/Defeat (capped by `Max Ticks` & `Timeout`), automatically pruning slower trials at the best Victory tick found so far. |
@@ -72,10 +73,11 @@ The RW-TAS Optimizer (`companion/optimizer.py`, `scripts/run-optimizer.ps1`, and
 .\scripts\run-optimizer.ps1 -AutoCutoff -Objective victory_igt -CmdIndex 12 -BaselineTick 600 -DtRange 10 -DtStep 2 -MaxEvalTicks 15000 -TrialTimeout 45 -MaxTrials 25 -ApplyBest -SaveBest runs\faster.rwtas
 ```
 
-### B. Micro Skirmish Optimization (fixed evaluation window)
+### B. Multi-Command Parallel Micro Optimization (2 silent workers)
 ```powershell
-.\scripts\run-optimizer.ps1 -BaselineTick 300 -EvalTick 520 -CmdIndex 4 -Strategy coordinate_descent -Objective combat_advantage -DtRange 6 -DtStep 2 -DxyRange 80 -DxyStep 20 -MaxTrials 20 -ApplyBest -Report logs\micro_opt.json
+.\scripts\run-optimizer.ps1 -BaselineTick 300 -EvalTick 520 -CmdIndices "4,6-7" -Workers 2 -Strategy coordinate_descent -Objective combat_advantage -DtRange 6 -DtStep 2 -DxyRange 80 -DxyStep 20 -MaxTrials 20 -ApplyBest -Report logs\micro_opt.json
 ```
+*(On Linux / Steam Deck, run `./scripts/run-optimizer.sh` with the equivalent `--cmd-indices`, `--workers`, and `--base-port` flags.)*
 
 ### C. Built-In Sandboxed Script & Optimizer IDE (No Reference Sheet Needed)
 In TAStudio Companion's **Python Scripting & Macros** tab (`companion/script_ide.py`), you can write both **Macro** scripts and **Convention-Based Optimizer** scripts (auto-detected when you define `PARAMS` and `def build(params, ctx):`) with:

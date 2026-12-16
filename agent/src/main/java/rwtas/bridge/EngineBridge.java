@@ -223,6 +223,47 @@ public final class EngineBridge {
         }
     }
 
+    public static float getCameraSnapX(Object engine) {
+        try {
+            return RwHandles.cameraSnapXField.getFloat(engine);
+        } catch (Throwable t) {
+            return 0.0f;
+        }
+    }
+
+    public static float getCameraSnapY(Object engine) {
+        try {
+            return RwHandles.cameraSnapYField.getFloat(engine);
+        } catch (Throwable t) {
+            return 0.0f;
+        }
+    }
+
+    public static float getCameraEffectiveZoom(Object engine) {
+        try {
+            float z = RwHandles.cameraEffZoomField.getFloat(engine);
+            return z > 0.01f ? z : 1.0f;
+        } catch (Throwable t) {
+            return 1.0f;
+        }
+    }
+
+    public static float getCameraPlayViewWidth(Object engine) {
+        try {
+            return RwHandles.cameraPlayViewWField.getFloat(engine);
+        } catch (Throwable t) {
+            return 0.0f;
+        }
+    }
+
+    public static float getCameraPlayViewHeight(Object engine) {
+        try {
+            return RwHandles.cameraPlayViewHField.getFloat(engine);
+        } catch (Throwable t) {
+            return 0.0f;
+        }
+    }
+
     /**
      * Pure multiplayer/lobby classification helper over RW's {@code NetworkEngine} flags:
      * <ul>
@@ -547,6 +588,24 @@ public final class EngineBridge {
         return CommandBridge.getSettingsAiDifficulty(engine);
     }
 
+    /**
+     * Forces windowed display and disables mouse capture in memory on {@code SettingsEngine}
+     * for silent background workers (never persisted when {@code suppressSettingsSave=true}).
+     */
+    public static void forceWindowedOnSettings(Object settingsEngine) {
+        if (settingsEngine == null || !ensureInitialized(settingsEngine.getClass().getClassLoader())) {
+            return;
+        }
+        try {
+            RwHandles.settingsSlickFullScreenField.setBoolean(settingsEngine, false);
+            RwHandles.settingsSlickBorderlessField.setBoolean(settingsEngine, false);
+            RwHandles.settingsEnableMouseCaptureField.setBoolean(settingsEngine, false);
+            TasLogger.info("Forced windowed mode in memory for silent worker (slick2dFullScreen=false, slick2dBorderless=false).");
+        } catch (Throwable t) {
+            TasLogger.warn("Failed to apply forceWindowed override on SettingsEngine: " + t);
+        }
+    }
+
     public static List<MovieHeader.ModEntry> getEnabledMods(Object engine) {
         return CommandBridge.getEnabledMods(engine);
     }
@@ -599,10 +658,24 @@ public final class EngineBridge {
             Integer teamFilter,
             boolean selectedOnly,
             int limit) {
-        return TelemetryBridge.captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, limit);
+        return TelemetryBridge.captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, false, limit);
+    }
+
+    public static List<Map<String, Object>> captureUnitTelemetry(
+            Object engine,
+            UnitTracker tracker,
+            Integer teamFilter,
+            boolean selectedOnly,
+            boolean excludeTrees,
+            int limit) {
+        return TelemetryBridge.captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, excludeTrees, limit);
     }
 
     public static List<Map<String, Object>> captureTeamTelemetry(Object engine) {
         return TelemetryBridge.captureTeamTelemetry(engine);
+    }
+
+    public static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim) {
+        return TelemetryBridge.captureMapTelemetry(engine, maxGridDim);
     }
 }

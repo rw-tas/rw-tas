@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -134,6 +135,38 @@ def save_rwtas_file(path: str | Path, movie: RwtasMovie) -> None:
     tmp.replace(p)
 
 
+def checkpoints_list_to_dict(raw: Any) -> dict[str, str]:
+    """Normalizes `.rwtas` checkpoint lists or dicts into `{tick_str: sha256}`."""
+    out: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if v is not None and str(v).strip():
+                out[str(k)] = str(v).strip()
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict) or "tick" not in item:
+                continue
+            sha = item.get("combinedSha256") or item.get("sha256") or ""
+            if str(sha).strip():
+                out[str(int(item["tick"]))] = str(sha).strip()
+    return out
+
+
+def checkpoints_dict_to_list(cps: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Converts `{tick_str: sha256}` back into sorted canonical `.rwtas` checkpoint records."""
+    pairs: list[tuple[int, str]] = []
+    for k, v in cps.items():
+        try:
+            t = int(k)
+        except (ValueError, TypeError):
+            continue
+        sha = str(v).strip()
+        if t >= 0 and sha:
+            pairs.append((t, sha))
+    pairs.sort(key=lambda item: item[0])
+    return [{"record": "checkpoint", "tick": t, "combinedSha256": sha} for t, sha in pairs]
+
+
 def summarize_command(cmd: dict[str, Any]) -> tuple[str, str, str]:
     """Returns (kind, target_summary, flags_summary) for UI tables & piano roll."""
     flags: list[str] = []
@@ -154,7 +187,7 @@ def summarize_command(cmd: dict[str, Any]) -> tuple[str, str, str]:
         if wp.get("buildType"):
             return f"build:{wp['buildType']}", f"({x:.0f}, {y:.0f})", " ".join(flags)
         if wp.get("targetUnit", -1) >= 0:
-            return wtype, f"unit#{wp['targetUnit']} ({x:.0f}, {y:.0f})", " ".join(flags)
+            return wtype, f"unit#{wp['targetUnit']}", " ".join(flags)
         return wtype, f"({x:.0f}, {y:.0f})", " ".join(flags)
 
     if cmd.get("action"):

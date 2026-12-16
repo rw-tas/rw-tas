@@ -761,7 +761,7 @@ public final class MovieLinter {
             if (live != null && live.teamId == cmd.teamId && live.orderable && !live.cannotBeOrdered) {
                 String tagHint = (cmd.unitTags != null && i < cmd.unitTags.length) ? cmd.unitTags[i] : null;
                 UnitMetadata exp = lookupExpectedMetadata(movie, cmd.unitIds[i], tagHint);
-                if (exp == null || isMatchingActorIdentity(exp, live, cmd.teamId)) {
+                if (exp == null || isMatchingActorIdentity(exp, live, cmd.teamId, tracker, liveUnits)) {
                     claimedActorIds.add(Long.valueOf(cmd.unitIds[i]));
                 }
             }
@@ -779,7 +779,7 @@ public final class MovieLinter {
                 changed |= handleMissingActor(
                         tick, cmd, i, uid, tagHint, fieldName, expected, tracker, liveUnits,
                         seenUnitIds, claimedActorIds, newUnitIds, newUnitTags, outIssues);
-            } else if (expected != null && !isMatchingActorIdentity(expected, actual, cmd.teamId)) {
+            } else if (expected != null && !isMatchingActorIdentity(expected, actual, cmd.teamId, tracker, liveUnits)) {
                 UnitTracker.RemapMatch match = tracker != null
                         ? tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds)
                         : null;
@@ -1017,11 +1017,30 @@ public final class MovieLinter {
     private static boolean isMatchingActorIdentity(
             UnitMetadata expected,
             UnitTracker.LiveUnitInfo actual,
-            int commandTeamId) {
+            int commandTeamId,
+            UnitTracker tracker,
+            List<UnitTracker.LiveUnitInfo> liveUnits) {
         if (!expected.unitType.equals(actual.unitType)) {
             return false;
         }
-        return expected.teamId == actual.teamId || (expected.teamId < 0 && actual.teamId == commandTeamId);
+        boolean teamMatches = expected.teamId == actual.teamId
+                || (expected.teamId < 0 && actual.teamId == commandTeamId);
+        if (!teamMatches) {
+            return false;
+        }
+        if (expected.teamId == actual.teamId
+                && tracker != null
+                && expected.tag != null
+                && !expected.tag.isEmpty()) {
+            String liveTag = tracker.getTagForId(actual.unitId);
+            if (liveTag != null && !liveTag.isEmpty() && !expected.tag.equals(liveTag)) {
+                UnitTracker.RemapMatch sym = tracker.findBestMatchDetailed(expected, liveUnits, true, null);
+                if (sym != null && "symbolic_tag".equals(sym.reason) && sym.unitId != actual.unitId) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private void recordSeenUnits(List<UnitTracker.LiveUnitInfo> liveUnits) {

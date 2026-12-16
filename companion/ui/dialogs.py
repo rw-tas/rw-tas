@@ -14,6 +14,13 @@ from ..launcher import (
     find_agent_jar,
     is_valid_rw_install_dir,
 )
+from ..preferences import (
+    HOTKEY_ACTION_LABELS,
+    HOTKEY_PRESETS,
+    KNOWN_LWJGL_KEYS,
+    UserPreferences,
+    default_hotkeys_for_preset,
+)
 from .validators import (
     WAYPOINT_TYPES,
     is_valid_float_input,
@@ -121,6 +128,41 @@ class CommandEditorDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _e: self.destroy())
         self.wait_window(self)
 
+    def _populate_kind_fields(
+        self,
+        out: dict[str, Any],
+        kind: str,
+        x: float,
+        y: float,
+        target_unit: int,
+    ) -> bool:
+        if kind == "waypoint":
+            wp: dict[str, Any] = {"type": self.var_wp_type.get().strip() or "move", "x": x, "y": y}
+            if target_unit >= 0:
+                wp["targetUnit"] = target_unit
+            btype = self.var_build_type.get().strip()
+            if btype:
+                wp["buildType"] = btype
+                wp["buildQueue"] = 1
+            out["wp"] = wp
+        elif kind == "action":
+            aid = self.var_action_id.get().strip()
+            if not aid:
+                messagebox.showerror("Invalid Input", "Special Action ID is required.", parent=self)
+                return False
+            out["action"] = aid
+            if x != 0.0 or y != 0.0:
+                out["actionX"] = x
+                out["actionY"] = y
+            if target_unit >= 0:
+                out["actionTarget"] = target_unit
+        elif kind == "rally":
+            out["rallyX"] = x
+            out["rallyY"] = y
+        elif kind == "stop":
+            out["stop"] = True
+        return True
+
     def _on_ok(self) -> None:
         try:
             tick = max(0, int(self.var_tick.get().strip()))
@@ -146,34 +188,14 @@ class CommandEditorDialog(tk.Toplevel):
             out["queue"] = True
         if self.var_replace.get():
             out["replace"] = True
-
+        if self._initial.get("undo"):
+            out["undo"] = True
         kind = self.var_kind.get()
-        if kind == "waypoint":
-            wp: dict[str, Any] = {"type": self.var_wp_type.get().strip() or "move", "x": x, "y": y}
-            if target_unit >= 0:
-                wp["targetUnit"] = target_unit
-            btype = self.var_build_type.get().strip()
-            if btype:
-                wp["buildType"] = btype
-                wp["buildQueue"] = 1
-            out["wp"] = wp
-        elif kind == "action":
-            aid = self.var_action_id.get().strip()
-            if not aid:
-                messagebox.showerror("Invalid Input", "Special Action ID is required.", parent=self)
-                return
-            out["action"] = aid
-            if x != 0.0 or y != 0.0:
-                out["actionX"] = x
-                out["actionY"] = y
-            if target_unit >= 0:
-                out["actionTarget"] = target_unit
-        elif kind == "rally":
-            out["rallyX"] = x
-            out["rallyY"] = y
-        elif kind == "stop":
-            out["stop"] = True
+        if self._initial.get("dedup") and kind == "waypoint":
+            out["dedup"] = True
 
+        if not self._populate_kind_fields(out, kind, x, y, target_unit):
+            return
         self.result = out
         self.destroy()
 
@@ -563,4 +585,171 @@ class LaunchSettingsDialog(tk.Toplevel):
             max_heap_mb=heap,
         ).normalized()
         self.launch_requested = launch
+        self.destroy()
+
+
+class PreferencesDialog(tk.Toplevel):
+    """Modal dialog for configurable LWJGL hotkeys (keyboard presets + overrides) and TAStudio preferences."""
+
+    def __init__(self, parent: tk.Misc, initial: UserPreferences) -> None:
+        super().__init__(parent)
+        self.title("RW-TAS Preferences & Configurable Hotkeys")
+        self.geometry("680x560")
+        self.minsize(600, 480)
+        if isinstance(parent, tk.Wm):
+            self.transient(parent)
+        self.grab_set()
+        self.configure(bg="#1e222a")
+
+        prefs = initial.normalized()
+        self.result: UserPreferences | None = None
+        self._initial = prefs
+
+        self.var_preset = tk.StringVar(self, value=prefs.hotkey_preset)
+        self.var_auto_resync = tk.BooleanVar(self, value=prefs.auto_resync)
+        self.var_mem_auto = tk.BooleanVar(self, value=prefs.mem_autorefresh)
+        self.var_mem_player = tk.BooleanVar(self, value=prefs.mem_player_only)
+        self.var_hud_overlay = tk.BooleanVar(self, value=prefs.hud_waypoint_overlay)
+        self.var_hud_lookahead = tk.StringVar(self, value=str(prefs.hud_overlay_lookahead_ticks))
+        self.var_last_movie_dir = tk.StringVar(self, value=prefs.last_movie_dir)
+        self.var_last_script_dir = tk.StringVar(self, value=prefs.last_script_dir)
+        self._hotkey_vars: dict[str, tk.StringVar] = {
+            k: tk.StringVar(self, value=prefs.hotkeys.get(k, default))
+            for k, _, default in HOTKEY_ACTION_LABELS
+        }
+        self._clear_recent: bool = False
+
+        v_uint = (self.register(is_valid_uint_input), "%P")
+
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=10, pady=(10, 6))
+
+        # Tab 1: Keyboard Hotkeys
+        hk_tab = ttk.Frame(nb, padding=8)
+        nb.add(hk_tab, text="In-Game Hotkeys")
+
+        top_hk = ttk.Frame(hk_tab)
+        top_hk.pack(fill="x", pady=(0, 6))
+        ttk.Label(top_hk, text="Keyboard Layout Preset:").pack(side="left")
+        cb_preset = ttk.Combobox(
+            top_hk,
+            textvariable=self.var_preset,
+            values=list(HOTKEY_PRESETS.keys()),
+            state="readonly",
+            width=12,
+        )
+        cb_preset.pack(side="left", padx=(6, 6))
+        ttk.Button(top_hk, text="Apply Preset", command=self._apply_preset).pack(side="left", padx=2)
+        ttk.Button(top_hk, text="Reset US Defaults", command=self._reset_us).pack(side="left", padx=4)
+        ttk.Label(
+            top_hk,
+            text="Saves rwtas-hotkeys.properties & live-syncs to RW",
+            font=("Segoe UI", 8),
+            foreground="#81a1c1",
+        ).pack(side="right")
+
+        list_container = ttk.Frame(hk_tab)
+        list_container.pack(fill="both", expand=True)
+        canvas = tk.Canvas(list_container, bg="#1e222a", highlightthickness=0)
+        sb = ttk.Scrollbar(list_container, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, padding=4)
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        ttk.Label(inner, text="Action", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", padx=(0, 12), pady=2)
+        ttk.Label(inner, text="Key Name / Scan Code", font=("Segoe UI", 9, "bold")).grid(row=0, column=1, sticky="w", pady=2)
+        for row_idx, (action_key, desc, _def) in enumerate(HOTKEY_ACTION_LABELS, start=1):
+            ttk.Label(inner, text=f"{desc} ({action_key}):").grid(row=row_idx, column=0, sticky="w", padx=(0, 12), pady=2)
+            ttk.Combobox(
+                inner,
+                textvariable=self._hotkey_vars[action_key],
+                values=list(KNOWN_LWJGL_KEYS),
+                width=16,
+            ).grid(row=row_idx, column=1, sticky="w", pady=2)
+
+        # Tab 2: General & HUD Overlay Preferences
+        gen_tab = ttk.Frame(nb, padding=10)
+        nb.add(gen_tab, text="General & HUD Overlay")
+
+        ttk.Checkbutton(
+            gen_tab, text="Enable Auto-Resync on timeline edits by default", variable=self.var_auto_resync
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Checkbutton(
+            gen_tab, text="Auto-refresh Live Memory Watch tab", variable=self.var_mem_auto
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Checkbutton(
+            gen_tab, text="Filter Live Memory Watch to Player Team only", variable=self.var_mem_player
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=4)
+
+        ttk.Separator(gen_tab, orient="horizontal").grid(row=3, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Checkbutton(
+            gen_tab,
+            text="Enable In-Game HUD Waypoint & Prediction Overlay (also toggled by Shift+F7 / Insert)",
+            variable=self.var_hud_overlay,
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Label(gen_tab, text="Overlay Lookahead Window (ticks, 60 = 1s):").grid(row=5, column=0, sticky="w", pady=4)
+        ttk.Entry(
+            gen_tab, textvariable=self.var_hud_lookahead, width=10, validate="key", validatecommand=v_uint
+        ).grid(row=5, column=1, sticky="w", pady=4)
+
+        ttk.Separator(gen_tab, orient="horizontal").grid(row=6, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=7, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=7, column=1, sticky="ew", pady=4)
+        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=8, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=8, column=1, sticky="ew", pady=4)
+        self.btn_clear_recent = ttk.Button(
+            gen_tab,
+            text=f"Clear Recent Movies List ({len(prefs.recent_movies)})",
+            command=self._mark_clear_recent,
+        )
+        self.btn_clear_recent.grid(row=9, column=0, columnspan=2, sticky="w", pady=(10, 4))
+
+        # Footer Buttons
+        btns = ttk.Frame(self, padding=(10, 4, 10, 10))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(btns, text="Save & Apply", style="Accent.TButton", command=self._on_save).pack(side="right")
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.wait_window(self)
+
+    def _apply_preset(self) -> None:
+        preset = self.var_preset.get().strip().upper() or "US"
+        mapping = default_hotkeys_for_preset(preset)
+        for k, var in self._hotkey_vars.items():
+            var.set(mapping.get(k, "NONE"))
+
+    def _reset_us(self) -> None:
+        self.var_preset.set("US")
+        self._apply_preset()
+
+    def _mark_clear_recent(self) -> None:
+        self._clear_recent = True
+        self.btn_clear_recent.configure(text="Recent Movies List will be cleared", state="disabled")
+
+    def _on_save(self) -> None:
+        try:
+            lookahead = max(10, min(6000, int(self.var_hud_lookahead.get().strip() or "300")))
+        except ValueError as exc:
+            messagebox.showerror("Invalid Lookahead", str(exc), parent=self)
+            return
+        hotkeys = {k: (v.get().strip().upper() or "NONE") for k, v in self._hotkey_vars.items()}
+        recent = [] if self._clear_recent else list(self._initial.recent_movies)
+        self.result = UserPreferences(
+            window_geometry=self._initial.window_geometry,
+            active_tab=self._initial.active_tab,
+            last_movie_dir=self.var_last_movie_dir.get().strip(),
+            last_script_dir=self.var_last_script_dir.get().strip(),
+            recent_movies=recent,
+            auto_resync=bool(self.var_auto_resync.get()),
+            mem_autorefresh=bool(self.var_mem_auto.get()),
+            mem_player_only=bool(self.var_mem_player.get()),
+            hud_waypoint_overlay=bool(self.var_hud_overlay.get()),
+            hud_overlay_lookahead_ticks=lookahead,
+            hotkey_preset=self.var_preset.get().strip().upper() or "US",
+            hotkeys=hotkeys,
+        ).normalized()
         self.destroy()

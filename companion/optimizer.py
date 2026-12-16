@@ -361,6 +361,76 @@ def make_builtin_objective(
 # ---------------------------------------------------------------------------
 
 
+def _apply_single_cmd_perturbation(
+    cmd: dict[str, Any],
+    params: ParamDict,
+    tick_param: str | None,
+    dx_param: str | None,
+    dy_param: str | None,
+    target_param: str | None,
+) -> None:
+    if tick_param and tick_param in params:
+        cmd["tick"] = max(0, int(cmd.get("tick", 0)) + int(params[tick_param]))
+    wp = cmd.get("wp")
+    if isinstance(wp, dict):
+        if dx_param and dx_param in params and "x" in wp:
+            wp["x"] = round(float(wp["x"]) + float(params[dx_param]), 3)
+        if dy_param and dy_param in params and "y" in wp:
+            wp["y"] = round(float(wp["y"]) + float(params[dy_param]), 3)
+        if target_param and target_param in params:
+            wp["targetUnit"] = int(params[target_param])
+    elif "actionX" in cmd and "actionY" in cmd:
+        if dx_param and dx_param in params:
+            cmd["actionX"] = round(float(cmd["actionX"]) + float(params[dx_param]), 3)
+        if dy_param and dy_param in params:
+            cmd["actionY"] = round(float(cmd["actionY"]) + float(params[dy_param]), 3)
+    elif "rallyX" in cmd and "rallyY" in cmd:
+        if dx_param and dx_param in params:
+            cmd["rallyX"] = round(float(cmd["rallyX"]) + float(params[dx_param]), 3)
+        if dy_param and dy_param in params:
+            cmd["rallyY"] = round(float(cmd["rallyY"]) + float(params[dy_param]), 3)
+
+
+def _cmd_has_xy(cmd: dict[str, Any]) -> bool:
+    wp = cmd.get("wp")
+    if isinstance(wp, dict) and "x" in wp and "y" in wp:
+        return True
+    return ("actionX" in cmd and "actionY" in cmd) or ("rallyX" in cmd and "rallyY" in cmd)
+
+
+def parse_command_indices(spec: str, total_commands: int) -> list[int]:
+    """Parses comma-separated 0-based command indices or ranges (e.g. `'0,2,5'` or `'1-3'`)."""
+    out: list[int] = []
+    seen: set[int] = set()
+    for part in str(spec or "").split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            a_str, b_str = token.split("-", 1)
+            lo = int(a_str.strip())
+            hi = int(b_str.strip())
+            if hi < lo:
+                lo, hi = hi, lo
+            for idx in range(lo, hi + 1):
+                if idx < 0 or idx >= total_commands:
+                    raise ValueError(f"Command index {idx} out of range (0..{total_commands - 1})")
+                if idx not in seen:
+                    seen.add(idx)
+                    out.append(idx)
+        else:
+            idx = int(token)
+            if idx < 0 or idx >= total_commands:
+                raise ValueError(f"Command index {idx} out of range (0..{total_commands - 1})")
+            if idx not in seen:
+                seen.add(idx)
+                out.append(idx)
+    if not out:
+        raise ValueError("Specify at least one valid command index.")
+    out.sort()
+    return out
+
+
 def make_command_perturbation_builder(
     command_index: int,
     tick_param: str | None = "dt",
@@ -374,31 +444,72 @@ def make_command_perturbation_builder(
         cmds = copy.deepcopy(base_commands)
         if command_index < 0 or command_index >= len(cmds):
             raise IndexError(f"command_index {command_index} out of range (0..{len(cmds) - 1})")
-        cmd = cmds[command_index]
-        if tick_param and tick_param in params:
-            cmd["tick"] = max(0, int(cmd.get("tick", 0)) + int(params[tick_param]))
-        wp = cmd.get("wp")
-        if isinstance(wp, dict):
-            if dx_param and dx_param in params and "x" in wp:
-                wp["x"] = round(float(wp["x"]) + float(params[dx_param]), 3)
-            if dy_param and dy_param in params and "y" in wp:
-                wp["y"] = round(float(wp["y"]) + float(params[dy_param]), 3)
-            if target_param and target_param in params:
-                wp["targetUnit"] = int(params[target_param])
-        elif "actionX" in cmd and "actionY" in cmd:
-            if dx_param and dx_param in params:
-                cmd["actionX"] = round(float(cmd["actionX"]) + float(params[dx_param]), 3)
-            if dy_param and dy_param in params:
-                cmd["actionY"] = round(float(cmd["actionY"]) + float(params[dy_param]), 3)
-        elif "rallyX" in cmd and "rallyY" in cmd:
-            if dx_param and dx_param in params:
-                cmd["rallyX"] = round(float(cmd["rallyX"]) + float(params[dx_param]), 3)
-            if dy_param and dy_param in params:
-                cmd["rallyY"] = round(float(cmd["rallyY"]) + float(params[dy_param]), 3)
+        _apply_single_cmd_perturbation(cmds[command_index], params, tick_param, dx_param, dy_param, target_param)
         cmds.sort(key=lambda c: (int(c.get("tick", 0)), int(c.get("seq", 0))))
         return cmds
 
     return _build
+
+
+def make_multi_command_perturbation_builder(
+    command_indices: Sequence[int],
+    *,
+    dt_range: int = 0,
+    dt_step: int = 1,
+    dxy_range: float = 0.0,
+    dxy_step: float = 20.0,
+    base_commands: Sequence[dict[str, Any]] | None = None,
+) -> tuple[list[ParamSpec], CandidateBuilderFn]:
+    """Builds a joint parameter space and perturbation builder for one or more commands (v1.2 #7).
+
+    Single-command calls preserve the concise `dt`/`dx`/`dy` parameter names; multi-command calls
+    namespace parameters as `c{idx}_dt`, `c{idx}_dx`, `c{idx}_dy`.
+    """
+    indices = sorted({int(i) for i in command_indices})
+    if not indices:
+        raise ValueError("command_indices must not be empty")
+
+    if len(indices) == 1:
+        idx = indices[0]
+        space: list[ParamSpec] = []
+        has_xy = True if base_commands is None else _cmd_has_xy(base_commands[idx])
+        if dt_range > 0:
+            space.append(IntRange("dt", -dt_range, dt_range, step=max(1, int(dt_step))))
+        if dxy_range > 0.0 and has_xy:
+            space.append(FloatRange("dx", -dxy_range, dxy_range, step=dxy_step))
+            space.append(FloatRange("dy", -dxy_range, dxy_range, step=dxy_step))
+        builder = make_command_perturbation_builder(
+            command_index=idx,
+            tick_param="dt" if dt_range > 0 else None,
+            dx_param="dx" if (dxy_range > 0.0 and has_xy) else None,
+            dy_param="dy" if (dxy_range > 0.0 and has_xy) else None,
+        )
+        return space, builder
+
+    space = []
+    specs_by_idx: list[tuple[int, str | None, str | None, str | None]] = []
+    for idx in indices:
+        has_xy = True if base_commands is None else _cmd_has_xy(base_commands[idx])
+        tp = f"c{idx}_dt" if dt_range > 0 else None
+        xp = f"c{idx}_dx" if (dxy_range > 0.0 and has_xy) else None
+        yp = f"c{idx}_dy" if (dxy_range > 0.0 and has_xy) else None
+        if tp:
+            space.append(IntRange(tp, -dt_range, dt_range, step=max(1, int(dt_step))))
+        if xp and yp:
+            space.append(FloatRange(xp, -dxy_range, dxy_range, step=dxy_step))
+            space.append(FloatRange(yp, -dxy_range, dxy_range, step=dxy_step))
+        specs_by_idx.append((idx, tp, xp, yp))
+
+    def _build_multi(params: ParamDict, base_cmds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        cmds = copy.deepcopy(base_cmds)
+        for idx, tp, xp, yp in specs_by_idx:
+            if idx < 0 or idx >= len(cmds):
+                raise IndexError(f"command_index {idx} out of range (0..{len(cmds) - 1})")
+            _apply_single_cmd_perturbation(cmds[idx], params, tp, xp, yp, None)
+        cmds.sort(key=lambda c: (int(c.get("tick", 0)), int(c.get("seq", 0))))
+        return cmds
+
+    return space, _build_multi
 
 
 def make_script_builder(
@@ -1171,7 +1282,11 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", help="RW-TAS IPC host (default: 127.0.0.1)")
     p.add_argument("--port", type=int, default=43980, help="RW-TAS IPC port (default: 43980)")
     p.add_argument("--movie", default="", help="Optional .rwtas movie file to load as baseline")
-    p.add_argument("--cmd-index", type=int, default=0, help="Command index to perturb (default: 0)")
+    p.add_argument("--cmd-index", type=int, default=0, help="Single command index to perturb (default: 0)")
+    p.add_argument("--cmd-indices", default="", help="Comma-separated command indices/ranges (e.g. 0,2,5) overriding --cmd-index")
+    p.add_argument("--workers", type=int, default=1, help="Number of parallel silent RW-TAS worker instances (default: 1)")
+    p.add_argument("--arch", default="64", choices=["64", "32"], help="Worker JVM arch when --workers > 1 (default: 64)")
+    p.add_argument("--base-port", type=int, default=44100, help="Starting IPC port for parallel workers (default: 44100)")
     p.add_argument("--baseline-tick", type=int, default=0, help="Baseline Greenzone tick (default: 0)")
     p.add_argument(
         "--eval-tick",
@@ -1220,41 +1335,43 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _build_cli_parser().parse_args(argv)
-    client = RwTasClient(host=args.host, port=args.port)
-    client.connect(timeout=5.0)
-    try:
-        if args.movie:
-            loaded = load_rwtas_file(args.movie)
-            base_commands = list(loaded.commands)
-            header = dict(loaded.header)
-        else:
-            mv = client.get_movie()
-            base_commands = list(mv.get("commands", []))
-            header = dict(mv.get("header") or {})
+def _collect_target_units(base_commands: Sequence[dict[str, Any]], cmd_indices: Sequence[int]) -> list[int]:
+    target_units: list[int] = []
+    for idx in cmd_indices:
+        for uid in base_commands[idx].get("units", []):
+            if int(uid) not in target_units:
+                target_units.append(int(uid))
+    return target_units
 
-        if not base_commands:
-            raise RuntimeError("No baseline commands available (load a .rwtas movie or record commands first)")
 
-        space: list[ParamSpec] = []
-        if args.dt_range > 0:
-            space.append(IntRange("dt", -args.dt_range, args.dt_range, step=max(1, args.dt_step)))
-        if args.dxy_range > 0.0:
-            space.append(FloatRange("dx", -args.dxy_range, args.dxy_range, step=args.dxy_step))
-            space.append(FloatRange("dy", -args.dxy_range, args.dxy_range, step=args.dxy_step))
-        if not space:
-            raise RuntimeError("Parameter space is empty (set --dt-range > 0 or --dxy-range > 0)")
+def _create_cli_runner(
+    args: argparse.Namespace,
+    base_commands: list[dict[str, Any]],
+    header: dict[str, Any],
+    client: RwTasClient | None,
+    auto_cutoff: bool,
+) -> tuple[Any, RwTasClient | None, Any]:
+    from .launcher import load_launcher_config
+    from .parallel_optimizer import ParallelTasOptimizer, ParallelWorkerPool
 
-        builder = make_command_perturbation_builder(
-            command_index=args.cmd_index,
-            tick_param="dt" if args.dt_range > 0 else None,
-            dx_param="dx" if args.dxy_range > 0.0 else None,
-            dy_param="dy" if args.dxy_range > 0.0 else None,
+    workers = max(1, int(args.workers))
+    if workers > 1:
+        lcfg = load_launcher_config(auto_detect=True)
+        lcfg.arch = args.arch
+        map_path = str(header.get("mapPath") or "")
+        if not map_path and client is not None:
+            map_path = str(client.get_state().get("mapPath") or "")
+        fixed_seed = int(header["initialSeed"]) if "initialSeed" in header else None
+        pool = ParallelWorkerPool(
+            worker_count=workers,
+            launcher_config=lcfg,
+            map_path=map_path,
+            fixed_seed=fixed_seed,
+            base_port=args.base_port,
         )
-        auto_cutoff = bool(args.auto_cutoff or args.eval_tick <= 0)
-        opt = TasOptimizer(
-            client=client,
+        worker_clients = pool.start()
+        runner: Any = ParallelTasOptimizer(
+            clients=worker_clients,
             base_commands=base_commands,
             baseline_tick=args.baseline_tick,
             eval_tick=args.eval_tick if args.eval_tick > 0 else None,
@@ -1263,12 +1380,64 @@ def main(argv: Sequence[str] | None = None) -> int:
             auto_cutoff=auto_cutoff,
             max_eval_ticks=args.max_eval_ticks,
         )
-        base_metrics = opt.prepare_baseline()
-        target_units = list(base_commands[args.cmd_index].get("units", []))
+        return runner, client, pool
+
+    if client is None:
+        client = RwTasClient(host=args.host, port=args.port)
+        client.connect(timeout=5.0)
+    runner = TasOptimizer(
+        client=client,
+        base_commands=base_commands,
+        baseline_tick=args.baseline_tick,
+        eval_tick=args.eval_tick if args.eval_tick > 0 else None,
+        seek_timeout_s=args.trial_timeout,
+        stop_on_victory=(args.objective == "victory_igt" or auto_cutoff),
+        auto_cutoff=auto_cutoff,
+        max_eval_ticks=args.max_eval_ticks,
+    )
+    return runner, client, None
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_cli_parser().parse_args(argv)
+    workers = max(1, int(args.workers))
+    client: RwTasClient | None = None
+    pool: Any = None
+    try:
+        if args.movie:
+            loaded = load_rwtas_file(args.movie)
+            base_commands = list(loaded.commands)
+            header = dict(loaded.header)
+        else:
+            client = RwTasClient(host=args.host, port=args.port)
+            client.connect(timeout=5.0)
+            mv = client.get_movie()
+            base_commands = list(mv.get("commands", []))
+            header = dict(mv.get("header") or {})
+
+        if not base_commands:
+            raise RuntimeError("No baseline commands available (load a .rwtas movie or record commands first)")
+
+        idx_spec = args.cmd_indices.strip() if args.cmd_indices.strip() else str(args.cmd_index)
+        cmd_indices = parse_command_indices(idx_spec, len(base_commands))
+        space, builder = make_multi_command_perturbation_builder(
+            cmd_indices,
+            dt_range=args.dt_range,
+            dt_step=max(1, args.dt_step),
+            dxy_range=args.dxy_range,
+            dxy_step=args.dxy_step,
+            base_commands=base_commands,
+        )
+        if not space:
+            raise RuntimeError("Parameter space is empty (set --dt-range > 0 or --dxy-range > 0)")
+
+        auto_cutoff = bool(args.auto_cutoff or args.eval_tick <= 0)
+        runner, client, pool = _create_cli_runner(args, base_commands, header, client, auto_cutoff)
+        base_metrics = runner.prepare_baseline()
         objective = make_builtin_objective(
             args.objective,
             baseline_enemy_hp=base_metrics.enemy_hp,
-            unit_ids=target_units,
+            unit_ids=_collect_target_units(base_commands, cmd_indices),
             target_x=args.target_x,
             target_y=args.target_y,
         )
@@ -1279,9 +1448,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             else (f"Auto-Cutoff (cap=+{args.max_eval_ticks}t)" if auto_cutoff else f"T{args.eval_tick}")
         )
         print(
-            f"[OPT] Baseline @{mode_tag}: score={base_score:.3f} tick=T{base_metrics.tick} "
-            f"victory={base_metrics.victory} (playerHp={base_metrics.player_hp:.1f} "
-            f"enemyHp={base_metrics.enemy_hp:.1f} credits={base_metrics.player_credits:.1f})"
+            f"[OPT] Baseline @{mode_tag} (workers={workers}, cmds={cmd_indices}): score={base_score:.3f} "
+            f"tick=T{base_metrics.tick} victory={base_metrics.victory} "
+            f"(playerHp={base_metrics.player_hp:.1f} enemyHp={base_metrics.enemy_hp:.1f} "
+            f"credits={base_metrics.player_credits:.1f})"
         )
 
         def _on_trial(tr: TrialResult, best: TrialResult) -> None:
@@ -1292,7 +1462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"params={tr.params} ({tr.elapsed_ms:.0f} ms)"
             )
 
-        res = opt.run_search(
+        res = runner.run_search(
             strategy=args.strategy,
             param_space=space,
             builder=builder,
@@ -1308,8 +1478,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"[OPT] BEST: score={res.best.score:.3f} (delta={res.best.score - base_score:+.3f}) "
                 f"params={res.best.params} in {len(res.trials)} trial(s) ({res.total_elapsed_s:.2f}s)"
             )
-            if args.apply_best:
-                opt.apply_result(res.best, increment_rerecord=True, seek_to_eval=True)
+            if args.apply_best and client is not None and client.connected:
+                client.replace_all_commands(res.best.commands, increment_rerecord=True, auto_resync=True)
                 print("[OPT] Applied best candidate to live agent.")
             if args.save_best:
                 save_rwtas_file(args.save_best, RwtasMovie(header=header, commands=res.best.commands))
@@ -1319,7 +1489,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"[OPT] Saved report -> {args.report}")
         return 0
     finally:
-        client.close()
+        if pool is not None:
+            pool.stop()
+        if client is not None:
+            client.close()
 
 
 if __name__ == "__main__":

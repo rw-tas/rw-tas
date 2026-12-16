@@ -147,11 +147,18 @@ final class RwHandles {
     static Field defeatField;
     static Field isDemoField;
     static Field mapPathField;
+    static Field cameraSnapXField;
+    static Field cameraSnapYField;
     static Field cameraXField;
     static Field cameraYField;
+    static Field cameraViewWorldWField;
+    static Field cameraViewWorldHField;
+    static Field cameraPlayViewWField;
+    static Field cameraPlayViewHField;
     static Field cameraHalfWField;
     static Field cameraHalfHField;
     static Field cameraZoomField;
+    static Field cameraEffZoomField;
     static Field playerTeamField;
     static Field gameMapField;
     static Field settingsField;
@@ -182,6 +189,10 @@ final class RwHandles {
     static Field setupRevealedMapField;
     static Field setupSeedField;
     static Field setupAiDifficultyField;
+    static Field mapTileWidthField;
+    static Field mapTileHeightField;
+    static Field mapWidthTilesField;
+    static Field mapHeightTilesField;
     static Field mapFogEnabledField;
     static Field mapFogLosField;
     static Field mapFogRevealedField;
@@ -240,6 +251,9 @@ final class RwHandles {
     static Field pathCostLayersField;
 
     static Field pathLayerMovementTypeField;
+    static Field pathLayerWidthField;
+    static Field pathLayerHeightField;
+    static Field pathLayerTerrainField;
     static Field pathLayerLastRebuildTickField;
     static Field pathLayerSkipCountField;
     static Field pathLayerSkipPendingField;
@@ -412,6 +426,9 @@ final class RwHandles {
     static Field aiTransKField;
     static Field aiTransDesiredCountField;
     static Field settingsAiDifficultyField;
+    static Field settingsSlickFullScreenField;
+    static Field settingsSlickBorderlessField;
+    static Field settingsEnableMouseCaptureField;
     static Field missionBriefingPendingField;
     static Field missionIsSkirmishField;
     static Field missionTriggerTimeField;
@@ -483,11 +500,18 @@ final class RwHandles {
         defeatField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_DEFEAT);
         isDemoField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_IS_DEMO);
         mapPathField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_MAP_PATH);
+        cameraSnapXField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_SNAP_X);
+        cameraSnapYField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_SNAP_Y);
         cameraXField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_X);
         cameraYField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_Y);
+        cameraViewWorldWField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_VIEW_WORLD_W);
+        cameraViewWorldHField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_VIEW_WORLD_H);
+        cameraPlayViewWField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_PLAY_VIEW_W);
+        cameraPlayViewHField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_PLAY_VIEW_H);
         cameraHalfWField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_HALF_W);
         cameraHalfHField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_HALF_H);
         cameraZoomField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_ZOOM);
+        cameraEffZoomField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_CAMERA_EFF_ZOOM);
         playerTeamField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_PLAYER_TEAM);
         gameMapField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_GAME_MAP);
         settingsField = field(gameEngineClass, Rw115Mappings.FIELD_ENGINE_SETTINGS);
@@ -504,7 +528,11 @@ final class RwHandles {
         tickScaleField = field(gameLogicClass, Rw115Mappings.FIELD_LOGIC_TICK_SCALE);
         lastTickDeltaField = field(gameLogicClass, Rw115Mappings.FIELD_LOGIC_LAST_TICK_DELTA);
         corpseCounterField = field(gameLogicClass, Rw115Mappings.FIELD_LOGIC_CORPSE_COUNTER);
-        settingsAiDifficultyField = field(settingsField.getType(), Rw115Mappings.FIELD_SETTINGS_AI_DIFFICULTY);
+        Class<?> settingsClass = settingsField.getType();
+        settingsAiDifficultyField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_AI_DIFFICULTY);
+        settingsSlickFullScreenField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_SLICK_FULLSCREEN);
+        settingsSlickBorderlessField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_SLICK_BORDERLESS);
+        settingsEnableMouseCaptureField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_ENABLE_MOUSE_CAPTURE);
     }
 
     private static void bindSlickAndInput(ClassLoader cl) throws Exception {
@@ -542,6 +570,10 @@ final class RwHandles {
         setupAiDifficultyField = field(setupClass, Rw115Mappings.FIELD_SETUP_AI_DIFFICULTY);
 
         Class<?> gameMapClass = loadClass(Rw115Mappings.CLASS_GAME_MAP, cl);
+        mapTileWidthField = field(gameMapClass, Rw115Mappings.FIELD_MAP_TILE_WIDTH);
+        mapTileHeightField = field(gameMapClass, Rw115Mappings.FIELD_MAP_TILE_HEIGHT);
+        mapWidthTilesField = field(gameMapClass, Rw115Mappings.FIELD_MAP_WIDTH_TILES);
+        mapHeightTilesField = field(gameMapClass, Rw115Mappings.FIELD_MAP_HEIGHT_TILES);
         mapFogEnabledField = field(gameMapClass, Rw115Mappings.FIELD_MAP_FOG_ENABLED);
         mapFogLosField = field(gameMapClass, Rw115Mappings.FIELD_MAP_FOG_LOS);
         mapFogRevealedField = field(gameMapClass, Rw115Mappings.FIELD_MAP_FOG_REVEALED);
@@ -681,6 +713,9 @@ final class RwHandles {
         pathCostLayersField = field(pathEngineClass, Rw115Mappings.FIELD_PATH_COST_LAYERS);
 
         pathLayerMovementTypeField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_MOVEMENT_TYPE);
+        pathLayerWidthField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_WIDTH);
+        pathLayerHeightField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_HEIGHT);
+        pathLayerTerrainField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_TERRAIN);
         pathLayerLastRebuildTickField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_LAST_REBUILD_TICK);
         pathLayerSkipCountField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_SKIP_COUNT);
         pathLayerSkipPendingField = field(pathCostLayerClass, Rw115Mappings.FIELD_PATH_LAYER_SKIP_PENDING);

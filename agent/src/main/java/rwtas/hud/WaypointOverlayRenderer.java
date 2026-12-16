@@ -1,0 +1,331 @@
+package rwtas.hud;
+
+import rwtas.bridge.EngineBridge;
+import rwtas.bridge.SlickGraphicsBridge;
+import rwtas.core.TasRuntime;
+import rwtas.movie.MovieManager;
+import rwtas.movie.TasCommand;
+import rwtas.movie.TasMovie;
+import rwtas.movie.TasWaypoint;
+import rwtas.movie.UnitTracker;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Strictly read-only Slick2D world-space overlay rendering upcoming {@code .rwtas} move/attack/build
+ * waypoints, staged paused orders, and countdown ticks directly over the RW battlefield (v1.2 #5).
+ *
+ * <p>Never mutates engine or movie state; disabled automatically in multiplayer.</p>
+ */
+public final class WaypointOverlayRenderer {
+
+    private static final int MAX_OVERLAY_COMMANDS = 64;
+
+    private Object moveColor;
+    private Object attackColor;
+    private Object buildColor;
+    private Object actionColor;
+    private Object stagedColor;
+    private Object labelBgColor;
+    private Object labelTextColor;
+    private boolean colorsInit;
+
+    /** Projects world X coordinate to Slick2D screen pixel X using RW's exact camera transform. */
+    public static float worldToScreenX(float worldX, float camSnapX, float effectiveZoom) {
+        return (worldX - camSnapX) * effectiveZoom;
+    }
+
+    /** Projects world Y coordinate to Slick2D screen pixel Y using RW's exact camera transform. */
+    public static float worldToScreenY(float worldY, float camSnapY, float effectiveZoom) {
+        return (worldY - camSnapY) * effectiveZoom;
+    }
+
+    /** Collects upcoming movie commands within {@code [currentTick, currentTick + lookaheadTicks]}. */
+    public static List<TasCommand> collectUpcomingCommands(
+            TasMovie movie,
+            int currentTick,
+            int lookaheadTicks,
+            int maxCommands) {
+        List<TasCommand> out = new ArrayList<TasCommand>();
+        if (movie == null || lookaheadTicks < 0 || maxCommands <= 0) {
+            return out;
+        }
+        int endTick = currentTick + lookaheadTicks;
+        List<TasCommand> all = movie.getAllCommandsSorted();
+        for (int i = 0; i < all.size(); i++) {
+            TasCommand c = all.get(i);
+            if (c.tick < currentTick) {
+                continue;
+            }
+            if (c.tick > endTick) {
+                break;
+            }
+            out.add(c);
+            if (out.size() >= maxCommands) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** Resolves a command's target world position {@code [x, y]}, or {@code null} if non-spatial. */
+    public static float[] resolveTargetWorldPos(
+            TasCommand cmd,
+            Map<Long, UnitTracker.LiveUnitInfo> liveById) {
+        if (cmd == null) {
+            return null;
+        }
+        TasWaypoint wp = cmd.waypoint;
+        if (wp != null) {
+            if (wp.targetUnitId >= 0L) {
+                if (liveById != null) {
+                    UnitTracker.LiveUnitInfo target = liveById.get(Long.valueOf(wp.targetUnitId));
+                    if (target != null) {
+                        return new float[]{target.x, target.y};
+                    }
+                }
+                // Unit-targeted orders (repair/attack/load/follow/guard) carry dummy (1,1)/(2,2) coords in RW;
+                // never draw a bogus line to the top-left corner when the target unit is not currently alive.
+                return null;
+            }
+            if (wp.x != 0.0f || wp.y != 0.0f) {
+                return new float[]{wp.x, wp.y};
+            }
+        }
+        if (cmd.rallyX != null && cmd.rallyY != null) {
+            return new float[]{cmd.rallyX.floatValue(), cmd.rallyY.floatValue()};
+        }
+        if (cmd.actionTargetUnitId >= 0L) {
+            if (liveById != null) {
+                UnitTracker.LiveUnitInfo target = liveById.get(Long.valueOf(cmd.actionTargetUnitId));
+                if (target != null) {
+                    return new float[]{target.x, target.y};
+                }
+            }
+            return null;
+        }
+        if (cmd.actionX != null && cmd.actionY != null) {
+            return new float[]{cmd.actionX.floatValue(), cmd.actionY.floatValue()};
+        }
+        return null;
+    }
+
+    public void render(Object graphics, Object engine, TasRuntime runtime, int lookaheadTicks) {
+        if (graphics == null || engine == null || runtime == null || runtime.isMultiplayerLocked()) {
+            return;
+        }
+        if (!EngineBridge.isInTasEligibleMatch(engine)) {
+            return;
+        }
+        MovieManager mm = runtime.getMovieManager();
+        TasMovie movie = mm.getActiveMovie();
+        int curTick = EngineBridge.getTick(engine);
+        List<TasCommand> upcoming = collectUpcomingCommands(movie, curTick, lookaheadTicks, MAX_OVERLAY_COMMANDS);
+        List<TasCommand> staged = captureStagedPlayerCommandsReadOnly(engine, curTick, mm.getUnitTracker());
+        if (upcoming.isEmpty() && staged.isEmpty()) {
+            return;
+        }
+
+        ensureColors();
+        float camSnapX = EngineBridge.getCameraSnapX(engine);
+        float camSnapY = EngineBridge.getCameraSnapY(engine);
+        float effZoom = EngineBridge.getCameraEffectiveZoom(engine);
+        float viewW = EngineBridge.getCameraPlayViewWidth(engine);
+        float viewH = EngineBridge.getCameraPlayViewHeight(engine);
+
+        List<UnitTracker.LiveUnitInfo> liveUnits = EngineBridge.listLiveUnits(engine);
+        Map<Long, UnitTracker.LiveUnitInfo> liveById = new HashMap<Long, UnitTracker.LiveUnitInfo>(liveUnits.size() * 2);
+        for (int i = 0; i < liveUnits.size(); i++) {
+            UnitTracker.LiveUnitInfo u = liveUnits.get(i);
+            if (u != null) {
+                liveById.put(Long.valueOf(u.unitId), u);
+            }
+        }
+
+        SlickGraphicsBridge.pushAndReset(graphics);
+        try {
+            SlickGraphicsBridge.setLineWidth(graphics, 2.0f);
+            for (int i = 0; i < upcoming.size(); i++) {
+                drawCommandOverlay(
+                        graphics, upcoming.get(i), curTick, false, liveById, camSnapX, camSnapY, effZoom, viewW, viewH);
+            }
+            for (int i = 0; i < staged.size(); i++) {
+                drawCommandOverlay(
+                        graphics, staged.get(i), curTick, true, liveById, camSnapX, camSnapY, effZoom, viewW, viewH);
+            }
+        } finally {
+            SlickGraphicsBridge.resetLineWidth(graphics);
+            SlickGraphicsBridge.pop(graphics);
+        }
+    }
+
+    private void drawCommandOverlay(
+            Object graphics,
+            TasCommand cmd,
+            int curTick,
+            boolean isStaged,
+            Map<Long, UnitTracker.LiveUnitInfo> liveById,
+            float camSnapX,
+            float camSnapY,
+            float effZoom,
+            float viewW,
+            float viewH) {
+        float[] targetWorld = resolveTargetWorldPos(cmd, liveById);
+        if (targetWorld == null) {
+            return;
+        }
+        float tx = worldToScreenX(targetWorld[0], camSnapX, effZoom);
+        float ty = worldToScreenY(targetWorld[1], camSnapY, effZoom);
+
+        float[] actorWorld = computeActorCentroid(cmd, liveById);
+        boolean hasActor = actorWorld != null;
+        float ax = hasActor ? worldToScreenX(actorWorld[0], camSnapX, effZoom) : tx;
+        float ay = hasActor ? worldToScreenY(actorWorld[1], camSnapY, effZoom) : ty;
+
+        if (isOffPlayViewport(tx, ty, ax, ay, hasActor, viewW, viewH)) {
+            return;
+        }
+
+        Object col = colorForCommand(cmd, isStaged);
+        SlickGraphicsBridge.setColor(graphics, col);
+        if (hasActor) {
+            SlickGraphicsBridge.drawLine(graphics, ax, ay, tx, ty);
+            SlickGraphicsBridge.fillOval(graphics, ax - 3.0f, ay - 3.0f, 6.0f, 6.0f);
+        }
+
+        float ringR = isStaged ? 9.0f : 7.0f;
+        SlickGraphicsBridge.drawOval(graphics, tx - ringR, ty - ringR, ringR * 2.0f, ringR * 2.0f);
+        SlickGraphicsBridge.fillOval(graphics, tx - 2.5f, ty - 2.5f, 5.0f, 5.0f);
+
+        if (viewW <= 0.0f || (tx >= -10.0f && tx <= viewW - 20.0f && ty >= 0.0f && ty <= viewH)) {
+            String label = formatCountdownLabel(cmd, curTick, isStaged);
+            float lx = tx + ringR + 4.0f;
+            float ly = ty - 8.0f;
+            float lw = Math.max(42.0f, label.length() * 7.5f + 8.0f);
+            SlickGraphicsBridge.setColor(graphics, labelBgColor);
+            SlickGraphicsBridge.fillRect(graphics, lx - 3.0f, ly - 1.0f, lw, 16.0f);
+            SlickGraphicsBridge.setColor(graphics, labelTextColor);
+            SlickGraphicsBridge.drawString(graphics, label, lx, ly);
+        }
+    }
+
+    private static boolean isOffPlayViewport(
+            float tx, float ty, float ax, float ay, boolean hasActor, float viewW, float viewH) {
+        if (viewW <= 1.0f || viewH <= 1.0f) {
+            return false;
+        }
+        float pad = 40.0f;
+        boolean targetVis = tx >= -pad && tx <= viewW + pad && ty >= -pad && ty <= viewH + pad;
+        if (targetVis) {
+            return false;
+        }
+        if (!hasActor) {
+            return true;
+        }
+        boolean actorVis = ax >= -pad && ax <= viewW + pad && ay >= -pad && ay <= viewH + pad;
+        return !actorVis;
+    }
+
+    private static float[] computeActorCentroid(TasCommand cmd, Map<Long, UnitTracker.LiveUnitInfo> liveById) {
+        if (cmd.unitIds == null || cmd.unitIds.length == 0 || liveById == null) {
+            return null;
+        }
+        float sumX = 0.0f;
+        float sumY = 0.0f;
+        int count = 0;
+        for (int i = 0; i < cmd.unitIds.length; i++) {
+            UnitTracker.LiveUnitInfo u = liveById.get(Long.valueOf(cmd.unitIds[i]));
+            if (u != null) {
+                sumX += u.x;
+                sumY += u.y;
+                count++;
+            }
+        }
+        return count > 0 ? new float[]{sumX / count, sumY / count} : null;
+    }
+
+    static String formatCountdownLabel(TasCommand cmd, int curTick, boolean isStaged) {
+        String kind = classifyShortKind(cmd);
+        if (isStaged) {
+            return "STAGED " + kind;
+        }
+        int delta = cmd.tick - curTick;
+        if (delta <= 0) {
+            return "NOW " + kind;
+        }
+        return "+" + delta + "t " + kind;
+    }
+
+    private static String classifyShortKind(TasCommand cmd) {
+        if (cmd.waypoint != null && cmd.waypoint.type != null) {
+            if (cmd.waypoint.buildType != null && !cmd.waypoint.buildType.isEmpty()) {
+                return "build:" + cmd.waypoint.buildType;
+            }
+            return cmd.waypoint.type;
+        }
+        if (cmd.actionId != null && !cmd.actionId.isEmpty()) {
+            return "act:" + cmd.actionId;
+        }
+        if (cmd.rallyX != null && cmd.rallyY != null) {
+            return "rally";
+        }
+        return "cmd";
+    }
+
+    private Object colorForCommand(TasCommand cmd, boolean isStaged) {
+        if (isStaged) {
+            return stagedColor;
+        }
+        String kind = classifyShortKind(cmd).toLowerCase(Locale.ROOT);
+        if (kind.startsWith("attack")) {
+            return attackColor;
+        }
+        if (kind.startsWith("build") || kind.startsWith("repair") || kind.startsWith("reclaim")) {
+            return buildColor;
+        }
+        if (kind.startsWith("act:")) {
+            return actionColor;
+        }
+        if (kind.startsWith("rally")) {
+            return stagedColor;
+        }
+        return moveColor;
+    }
+
+    private static List<TasCommand> captureStagedPlayerCommandsReadOnly(
+            Object engine, int curTick, UnitTracker tracker) {
+        List<TasCommand> out = new ArrayList<TasCommand>();
+        List<Object> pending = EngineBridge.getPendingCommandList(engine);
+        if (pending == null || pending.isEmpty()) {
+            return out;
+        }
+        for (int i = 0; i < pending.size() && out.size() < 16; i++) {
+            Object rwCmd = pending.get(i);
+            if (rwCmd != null && EngineBridge.isPlayerCommand(engine, rwCmd)) {
+                TasCommand captured = EngineBridge.captureEngineCommand(rwCmd, curTick, i, tracker);
+                if (captured != null && !captured.isNoOp()) {
+                    out.add(captured);
+                }
+            }
+        }
+        return out;
+    }
+
+    private void ensureColors() {
+        if (colorsInit) {
+            return;
+        }
+        moveColor = SlickGraphicsBridge.newColor(0.35f, 0.85f, 1.0f, 0.90f);
+        attackColor = SlickGraphicsBridge.newColor(1.0f, 0.30f, 0.35f, 0.92f);
+        buildColor = SlickGraphicsBridge.newColor(0.45f, 0.95f, 0.50f, 0.90f);
+        actionColor = SlickGraphicsBridge.newColor(0.80f, 0.55f, 1.0f, 0.90f);
+        stagedColor = SlickGraphicsBridge.newColor(1.0f, 0.86f, 0.28f, 0.95f);
+        labelBgColor = SlickGraphicsBridge.newColor(0.05f, 0.07f, 0.10f, 0.78f);
+        labelTextColor = SlickGraphicsBridge.newColor(0.95f, 0.97f, 1.0f, 1.0f);
+        colorsInit = true;
+    }
+}

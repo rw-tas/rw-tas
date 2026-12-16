@@ -501,4 +501,24 @@ class SavestateManagerTest {
         assertNotEquals(freshT0, countDiff, "cachedUnitCount difference (4 vs 5) must break equality");
         assertTrue(freshT0.toString().contains("cap=5,cnt=4"));
     }
+
+    @Test
+    void sidecarToTelemetryMapExposesStructuredFieldsForDesyncBisector() {
+        FakeEngine eng = new FakeEngine();
+        eng.tick = 180;
+        eng.igtMs = 2880;
+        eng.corpseCounter = 3;
+        TasRng rng = new TasRng(77L);
+        rng.nextInt(100);
+        SavestateSidecar sc = buildSidecar(eng, rng);
+
+        java.util.Map<String, Object> map = sc.toTelemetryMap();
+        assertEquals(Integer.valueOf(180), map.get("tick"));
+        assertEquals(Integer.valueOf(2880), map.get("igtMs"));
+        assertEquals(Integer.valueOf(3), map.get("corpseCounter"));
+        assertEquals(Long.toHexString(rng.getState()), map.get("tasRngState"));
+        assertEquals(Long.valueOf(1L), map.get("tasRngCallCount"));
+        assertNotNull(map.get("teams"));
+        assertEquals(sc.toSummaryString(), map.get("summary"));
+    }
 }

@@ -52,11 +52,18 @@ public final class Rw115Mappings {
     public static final String FIELD_ENGINE_DEFEAT = "dt";
     public static final String FIELD_ENGINE_IS_DEMO = "ar";
     public static final String FIELD_ENGINE_MAP_PATH = "dl";
+    public static final String FIELD_ENGINE_CAMERA_SNAP_X = "cw";
+    public static final String FIELD_ENGINE_CAMERA_SNAP_Y = "cx";
     public static final String FIELD_ENGINE_CAMERA_X = "cy";
     public static final String FIELD_ENGINE_CAMERA_Y = "cz";
+    public static final String FIELD_ENGINE_CAMERA_VIEW_WORLD_W = "cA";
+    public static final String FIELD_ENGINE_CAMERA_VIEW_WORLD_H = "cB";
+    public static final String FIELD_ENGINE_CAMERA_PLAY_VIEW_W = "cG";
+    public static final String FIELD_ENGINE_CAMERA_PLAY_VIEW_H = "cH";
     public static final String FIELD_ENGINE_CAMERA_HALF_W = "cI";
     public static final String FIELD_ENGINE_CAMERA_HALF_H = "cJ";
     public static final String FIELD_ENGINE_CAMERA_ZOOM = "cV";
+    public static final String FIELD_ENGINE_CAMERA_EFF_ZOOM = "cX";
     public static final String FIELD_ENGINE_PLAYER_TEAM = "bs";
     public static final String FIELD_ENGINE_GAME_MAP = "bL";
     public static final String FIELD_ENGINE_SETTINGS = "bQ";
@@ -108,6 +115,10 @@ public final class Rw115Mappings {
     public static final String FIELD_SETUP_AI_DIFFICULTY = "f";
 
     public static final String CLASS_GAME_MAP = "com/corrodinggames/rts/game/b/b";
+    public static final String FIELD_MAP_TILE_WIDTH = "n";
+    public static final String FIELD_MAP_TILE_HEIGHT = "o";
+    public static final String FIELD_MAP_WIDTH_TILES = "C";
+    public static final String FIELD_MAP_HEIGHT_TILES = "D";
     public static final String FIELD_MAP_FOG_ENABLED = "E";
     public static final String FIELD_MAP_FOG_LOS = "F";
     public static final String FIELD_MAP_FOG_REVEALED = "G";
@@ -258,6 +269,9 @@ public final class Rw115Mappings {
 
     public static final String CLASS_PATH_COST_LAYER = "com/corrodinggames/rts/gameFramework/k/i";
     public static final String FIELD_PATH_LAYER_MOVEMENT_TYPE = "a";
+    public static final String FIELD_PATH_LAYER_WIDTH = "b";
+    public static final String FIELD_PATH_LAYER_HEIGHT = "c";
+    public static final String FIELD_PATH_LAYER_TERRAIN = "d";
     public static final String FIELD_PATH_LAYER_LAST_REBUILD_TICK = "k";
     public static final String FIELD_PATH_LAYER_SKIP_COUNT = "l";
     public static final String FIELD_PATH_LAYER_SKIP_PENDING = "m";
@@ -498,7 +512,12 @@ public final class Rw115Mappings {
     public static final String CLASS_SETTINGS_ENGINE = "com/corrodinggames/rts/gameFramework/SettingsEngine";
     public static final String METHOD_SETTINGS_SAVE_TO_FS = "saveToFileSystem";
     public static final String DESC_SETTINGS_SAVE_TO_FS = "()Z";
+    public static final String METHOD_SETTINGS_LOAD_FROM_FS = "loadFromFileSystem";
+    public static final String DESC_SETTINGS_LOAD_FROM_FS = "()V";
     public static final String FIELD_SETTINGS_AI_DIFFICULTY = "aiDifficulty";
+    public static final String FIELD_SETTINGS_SLICK_FULLSCREEN = "slick2dFullScreen";
+    public static final String FIELD_SETTINGS_SLICK_BORDERLESS = "slick2dBorderless";
+    public static final String FIELD_SETTINGS_ENABLE_MOUSE_CAPTURE = "enableMouseCapture";
 
     public static final String CLASS_MISSION_ENGINE = "com/corrodinggames/rts/gameFramework/n/f";
     public static final String FIELD_MISSION_BRIEFING_PENDING = "j";

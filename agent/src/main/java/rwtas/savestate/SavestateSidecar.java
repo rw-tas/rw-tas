@@ -1,6 +1,10 @@
 package rwtas.savestate;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Immutable pure-data snapshot of all simulation-relevant engine state that Rusted Warfare's
@@ -344,6 +348,64 @@ public final class SavestateSidecar {
                 + " trees=" + treeVisuals.length
                 + " pendingAiCmds=" + pendingAiCommands.length
                 + " liveOrder=" + liveUnitOrder.length;
+    }
+
+    /**
+     * Converts deterministic sidecar state into a pure JSON-serializable map for IPC desync
+     * bisection diagnostics without exposing any live RW world references.
+     */
+    public Map<String, Object> toTelemetryMap() {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("tick", Integer.valueOf(tick));
+        out.put("igtMs", Integer.valueOf(igtMs));
+        out.put("globalSeed", Integer.valueOf(globalSeed));
+        out.put("tasRngState", Long.toHexString(tasRngState));
+        out.put("tasRngCallCount", Long.valueOf(tasRngCallCount));
+        out.put("corpseCounter", Integer.valueOf(corpseCounter));
+        out.put("stepAccum", Float.valueOf(stepAccum));
+        out.put("tickScale", Float.valueOf(tickScale));
+        out.put("lastTickDelta", Float.valueOf(lastTickDelta));
+        out.put("stepRate", Float.valueOf(stepRate));
+        out.put("victory", Boolean.valueOf(victory));
+        out.put("defeat", Boolean.valueOf(defeat));
+        out.put("modalOpen", Boolean.valueOf(modalOpen));
+        out.put("hasMissionEngine", Boolean.valueOf(hasMissionEngine));
+        out.put("missionTriggerTime", Integer.valueOf(missionTriggerTime));
+        out.put("missionVictoryTime", Integer.valueOf(missionVictoryTime));
+        out.put("missionBriefingPending", Boolean.valueOf(missionBriefingPending));
+        out.put("missionCameraPanCooldown", Float.valueOf(missionCameraPanCooldown));
+        out.put("geoMaxTeam", Integer.valueOf(geoMaxTeam));
+        out.put("geoCellCount", Integer.valueOf(geoCells.length));
+        out.put("mapFogRefreshTimer", Float.valueOf(mapFogRefreshTimer));
+        out.put("pathRequestCount", Integer.valueOf(pathState.requests.length));
+        out.put("pathInFlightCount", Integer.valueOf(pathState.inFlightIndices.length));
+        out.put("pathUnitBindingCount", Integer.valueOf(pathState.unitBindings.length));
+        out.put("unitAiLinkCount", Integer.valueOf(unitAiLinks.length));
+        out.put("unitRuntimeCount", Integer.valueOf(unitRuntimes.length));
+        out.put("treeVisualCount", Integer.valueOf(treeVisuals.length));
+        out.put("pendingAiCommandCount", Integer.valueOf(pendingAiCommands.length));
+        out.put("liveUnitOrderCount", Integer.valueOf(liveUnitOrder.length));
+        out.put("liveUnitOrderHash", Integer.valueOf(Arrays.hashCode(liveUnitOrder)));
+        out.put("projectileExtraCount", Integer.valueOf(projectileExtras.length));
+
+        List<Object> teamList = new ArrayList<Object>(teams.length);
+        for (int i = 0; i < teams.length; i++) {
+            TeamSnapshot t = teams[i];
+            Map<String, Object> tm = new LinkedHashMap<String, Object>();
+            tm.put("teamId", Integer.valueOf(t.teamId));
+            tm.put("exactCredits", Double.valueOf(t.exactCredits));
+            tm.put("creditsPrev", Double.valueOf(t.creditsPrev));
+            tm.put("creditsChange", Integer.valueOf(t.creditsChange));
+            tm.put("resourceTimer", Float.valueOf(t.resourceTimer));
+            tm.put("peakUnitCount", Integer.valueOf(t.peakUnitCount));
+            tm.put("cachedUnitCap", Integer.valueOf(t.cachedUnitCap));
+            tm.put("cachedUnitCount", Integer.valueOf(t.cachedUnitCount));
+            tm.put("summary", t.toString());
+            teamList.add(tm);
+        }
+        out.put("teams", teamList);
+        out.put("summary", toSummaryString());
+        return out;
     }
 
     static void checkInt(StringBuilder sb, String name, int a, int b) {

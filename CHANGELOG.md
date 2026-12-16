@@ -5,6 +5,36 @@ All notable changes to **RW-TAS** are documented in this file.
 
 ---
 
+## [1.1.0] — 2026-12-16
+
+### Ergonomics & Tracked Edge Cases
+- **Configurable In-Game Hotkeys (`HotkeyConfig`, `hotkeys.get` / `hotkeys.set`):**
+  - Replaced hardcoded US-layout LWJGL scan codes with 6 built-in keyboard presets (`US`, `QWERTZ`, `AZERTY`, `NORDIC`, `LAPTOP`, `NUMPAD`), per-action overrides (`rwtas-hotkeys.properties`, refusing writes inside Steam), live editing via TAStudio **Prefs / Keys...**, and dynamic HUD hotkey legends.
+- **Persistent TAStudio User Preferences (`companion/preferences.py`):**
+  - Persists window geometry & maximized state (`window_maximized`), active tab, default movie/script directories, recent `.rwtas` files (**Recent** menu), minimap tree filter, toggle states, HUD overlay config, and hotkey preferences in `rwtas-preferences.json`.
+  - Added **`Copy Cmd`** (`Ctrl+D`) in the Command Timeline toolbar to duplicate any selected command cleanly with its symbolic `unitTags` and flags preserved.
+- **Tracked Edge-Case Fixes:**
+  - **Cross-Seed Undo after Branch Load:** `UndoEntry` and `movie.replaceAll` now preserve and restore `initialSeed`, `aiDifficulty`, and `checkpoints` (properly invalidating Greenzone snapshots `> 0` when seed/difficulty change).
+  - **Cascading Early-Production Unit ID Shift Repair:** Fixed same-type cascading Unit ID collision claiming in `MovieLinter` so multiple shifted units of identical type remap distinctly.
+  - **Online → Disconnect → Offline Continuity:** Disconnecting from a live RW-TAS instance promotes the last-loaded online movie (commands, header, checkpoints) into offline editing mode seamlessly.
+  - **Cross-Map Named Branches Visibility:** Named Branches tab now displays a `Map` filter combobox defaulting to `(All Maps)` whenever no map is active.
+
+### Power Features & Linux / Steam Deck Support
+- **Interactive 2D Tactical Minimap & Draggable Waypoint Editor (`memory.map`, `Tactical Minimap` tab):**
+  - Zoomable/pannable Tkinter canvas rendering terrain passability (`LAND` / `WATER` / `HOVER` / impassable), live units (with **`Hide Trees`** on by default, plus **`Neutral`** and **`Player Only`** filters and server-side `excludeTrees`), camera viewport box, draggable `.rwtas` waypoint handles (wired to Undo & `Auto-Resync`), live unit-targeted command arrows, and `Shift+Click` `(x, y)` insertion directly into the Script IDE.
+- **Multi-Command GUI & CLI Optimizer (`-CmdIndices`):**
+  - Multi-row selection in the timeline feeds joint `c{i}_dt` / `c{i}_dx` / `c{i}_dy` parameter spaces directly into the Optimizer tab and CLI (auto-switching `grid` -> `coordinate_descent` to avoid combinatorial blowup and skipping dead XY dimensions on non-XY actions).
+- **Parallel Multi-Worker Optimization Pool (`companion/parallel_optimizer.py`, `-Workers N`):**
+  - Spawns `N` silent `320x240 -NoSound` windowed RW instances (`-Drwtas.forceWindowed=true` keeps workers small even when RW is configured fullscreen) on isolated loopback ports to evaluate `grid`, `random`, `coordinate_descent`, and `evolutionary` batches concurrently with thread-safe shared `Auto-Cutoff` victory tick propagation.
+- **Read-Only In-Game HUD Waypoint & Prediction Overlay (`WaypointOverlayRenderer`, `overlay.getConfig` / `overlay.setConfig`):**
+  - Slick2D world-to-screen overlay (`Insert` / `Shift+F7` / TAStudio top-bar toggle) drawing upcoming `.rwtas` move/attack/build/rally paths, staged paused player orders, and `+Nt` countdown labels without ever mutating simulation state.
+- **Automated Live Desync Bisector (`companion/desync_bisector.py`, `scripts/verify-desync.ps1` / `.sh`):**
+  - Binary-searches over ticks in `savestate`, `cross` (e.g. 64-bit vs 32-bit), or `checkpoints` modes using `StateHasher` SHA-256 hashes, then reports field-level `SavestateSidecar` diffs (`hash.capture(includeSidecar=True)`) and unified plain-text `GameSaver` diffs at the exact first diverging tick.
+- **Linux / Steam Deck Support & Native Tarball Release (Verified Live on Ubuntu Linux / WSLg):**
+  - Added cross-platform Steam Linux / Flatpak / Steam Deck SD card auto-detection, bundled `jvm-linux/bin/java` (and fallback JRE/PATH) lookup, POSIX `:` classpath, `.:libs` native library path, and `LD_LIBRARY_PATH` environment wiring (`build_launch_env`) in `companion/launcher.py`, Linux `<Button-4>`/`<Button-5>` minimap wheel zoom, LF-normalized `.sh` wrappers (`launch-tas.sh`, `launch-tastudio.sh`, `run-optimizer.sh`, `verify-desync.sh`), and a ready-to-run `RW-TAS-v1.1.0-Linux.tar.gz` release archive.
+
+---
+
 ## [1.0.0] — 2026-12-11
 
 Initial public release of **RW-TAS**, a clean-room, singleplayer-only Command-Level Tool-Assisted Speedrun (TAS) framework and external Python TAStudio Companion for **Steam Rusted Warfare v1.15 (Windows PC)**.

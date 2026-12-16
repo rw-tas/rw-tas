@@ -14,6 +14,7 @@ public final class TasConfig {
     private final boolean startPaused;
     private final boolean suppressAutosave;
     private final boolean suppressSettingsSave;
+    private final boolean forceWindowed;
     private final boolean autoDismissBriefing;
     private final float fixedTickDt;
     private final int maxTurboTicksPerFrame;
@@ -38,12 +39,15 @@ public final class TasConfig {
     private final int greenzoneMaxSnapshots;
     private final long greenzoneMaxMemoryBytes;
     private final int ipcPort;
+    private final String hotkeysFilePath;
+    private final String hotkeyPreset;
 
     private TasConfig(
             boolean enabled,
             boolean startPaused,
             boolean suppressAutosave,
             boolean suppressSettingsSave,
+            boolean forceWindowed,
             boolean autoDismissBriefing,
             float fixedTickDt,
             int maxTurboTicksPerFrame,
@@ -67,11 +71,14 @@ public final class TasConfig {
             int greenzoneIntervalTicks,
             int greenzoneMaxSnapshots,
             long greenzoneMaxMemoryBytes,
-            int ipcPort) {
+            int ipcPort,
+            String hotkeysFilePath,
+            String hotkeyPreset) {
         this.enabled = enabled;
         this.startPaused = startPaused;
         this.suppressAutosave = suppressAutosave;
         this.suppressSettingsSave = suppressSettingsSave;
+        this.forceWindowed = forceWindowed;
         this.autoDismissBriefing = autoDismissBriefing;
         this.fixedTickDt = fixedTickDt;
         this.maxTurboTicksPerFrame = maxTurboTicksPerFrame;
@@ -96,6 +103,8 @@ public final class TasConfig {
         this.greenzoneMaxSnapshots = greenzoneMaxSnapshots;
         this.greenzoneMaxMemoryBytes = greenzoneMaxMemoryBytes;
         this.ipcPort = ipcPort;
+        this.hotkeysFilePath = hotkeysFilePath;
+        this.hotkeyPreset = hotkeyPreset;
     }
 
     public static TasConfig load(String agentArgs) {
@@ -125,6 +134,9 @@ public final class TasConfig {
         boolean suppressSettingsSave = parseBool(
                 getPropOrArg("rwtas.suppressSettingsSave", "suppressSettingsSave", args),
                 defaultSuppressSettingsSave);
+        boolean forceWindowed = parseBool(
+                getPropOrArg("rwtas.forceWindowed", "forceWindowed", args),
+                defaultSuppressSettingsSave);
         String vmLower = verifyMode != null ? verifyMode.trim().toLowerCase(java.util.Locale.ROOT) : "";
         boolean isLongVerify = "savestate".equals(vmLower)
                 || vmLower.startsWith("movie_")
@@ -146,12 +158,15 @@ public final class TasConfig {
         int gzMaxMb = parseInt(getPropOrArg("rwtas.greenzoneMaxMb", "greenzoneMaxMb", args), (int) defaultMaxMb);
         int defaultIpcPort = defaultSuppressSettingsSave ? 0 : TasIpcServer.DEFAULT_PORT;
         int ipcPort = parseInt(getPropOrArg("rwtas.ipcPort", "ipcPort", args), defaultIpcPort);
+        String hotkeysFile = getPropOrArg("rwtas.hotkeysFile", "hotkeysFile", args);
+        String hotkeyPreset = getPropOrArg("rwtas.hotkeyPreset", "hotkeyPreset", args);
 
         return new TasConfig(
                 enabled,
                 startPaused,
                 suppressAutosave,
                 suppressSettingsSave,
+                forceWindowed,
                 autoDismissBriefing,
                 fixedTickDt,
                 Math.max(1, maxTurboTicks),
@@ -175,7 +190,9 @@ public final class TasConfig {
                 Math.max(0, gzInterval),
                 Math.max(1, gzMaxSlots),
                 Math.max(1L, (long) gzMaxMb) * 1024L * 1024L,
-                Math.max(0, ipcPort));
+                Math.max(0, ipcPort),
+                hotkeysFile,
+                hotkeyPreset);
     }
 
     private static java.util.Map<String, String> parseAgentArgs(String agentArgs) {
@@ -257,6 +274,10 @@ public final class TasConfig {
 
     public boolean isSuppressSettingsSave() {
         return suppressSettingsSave;
+    }
+
+    public boolean isForceWindowed() {
+        return forceWindowed;
     }
 
     public boolean isAutoDismissBriefing() {
@@ -353,5 +374,13 @@ public final class TasConfig {
 
     public int getIpcPort() {
         return ipcPort;
+    }
+
+    public String getHotkeysFilePath() {
+        return hotkeysFilePath;
+    }
+
+    public String getHotkeyPreset() {
+        return hotkeyPreset;
     }
 }

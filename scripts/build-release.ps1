@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.1.0",
     [string]$OutputDir = "",
     [string]$PythonBaseDir = "",
     [switch]$SkipBuild,
@@ -267,6 +267,28 @@ exit /b 1
         ($liteBat.Replace("`r`n", "`n").Replace("`n", "`r`n") + "`r`n"),
         (New-Object System.Text.UTF8Encoding($false))
     )
+
+    # Also include POSIX launcher & scripts (LF line endings) so Lite.zip works cross-platform
+    $liteSh = @'
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${SCRIPT_DIR}"
+exec python3 -m companion "$@"
+'@
+    [System.IO.File]::WriteAllText(
+        (Join-Path $liteStage "Launch-RW-TAS.sh"),
+        ($liteSh.Replace("`r`n", "`n") + "`n"),
+        (New-Object System.Text.UTF8Encoding($false))
+    )
+    $liteScriptsOut = Join-Path $liteStage "scripts"
+    New-Item -ItemType Directory -Path $liteScriptsOut -Force | Out-Null
+    foreach ($shName in @("launch-tas.sh", "launch-tastudio.sh", "run-optimizer.sh", "verify-desync.sh")) {
+        $shSrc = Join-Path $repoRoot "scripts\$shName"
+        if (Test-Path $shSrc) {
+            Copy-Item -LiteralPath $shSrc -Destination (Join-Path $liteScriptsOut $shName) -Force
+        }
+    }
 
     $liteZip = Join-Path $OutputDir "$liteName.zip"
     if (Test-Path $liteZip) {

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 1.0.0)"
+        description: "Release version without leading v (e.g. 1.1.0)"
         required: true
         type: string
 
@@ -15,9 +15,12 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build & Publish Portable + Lite Release ZIPs
+  build-windows:
+    name: Build & Verify Windows Portable + Lite ZIPs
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
 
     steps:
       - name: Configure Git LF line endings
@@ -91,40 +94,154 @@ jobs:
           vulture companion --min-confidence 80 --exclude "companion/examples"
           pytest --cov=companion --cov-report=term
 
-      - name: Build Portable Official CPython ZIP, Lite ZIP & SHA256SUMS
+      - name: Build Portable Official CPython ZIP & Lite ZIP
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $pyBase = (python -c "import sys; print(sys.base_prefix)").Trim()
           ./scripts/build-release.ps1 -Version "${{ steps.meta.outputs.version }}" -PythonBaseDir $pyBase -SkipBuild
+          Move-Item -LiteralPath dist/SHA256SUMS.txt -Destination dist/SHA256SUMS-windows.txt -Force
 
-      - name: Publish GitHub Release as github-actions[bot]
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
+      - name: Upload shared shaded Java agent JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-jar
+          path: agent/build/libs/rw-tas-agent.jar
+          if-no-files-found: error
+
+      - name: Upload Windows release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/RW-TAS-v${{ steps.meta.outputs.version }}-Windows-Portable.zip
+            dist/RW-TAS-v${{ steps.meta.outputs.version }}-Lite.zip
+            dist/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+  build-linux:
+    name: Build & Verify Linux / Steam Deck Tarball
+    runs-on: ubuntu-latest
+    needs: build-windows
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download shared shaded Java agent JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: agent-jar
+          path: dist-in
+
+      - name: Install system Python Tkinter & Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-venv xvfb
+
+      - name: Run Linux Python checks & Tkinter pytest under Xvfb
+        run: |
+          for f in scripts/*.sh; do
+            bash -n "$f"
+          done
+          python3 -m venv .venv-rel
+          .venv-rel/bin/pip install --upgrade pip
+          .venv-rel/bin/pip install -r requirements-dev.txt
+          .venv-rel/bin/ruff check companion
+          .venv-rel/bin/mypy
+          .venv-rel/bin/vulture companion --min-confidence 80 --exclude "companion/examples"
+          xvfb-run -a .venv-rel/bin/pytest --cov=companion --cov-report=term
+
+      - name: Build Linux / Steam Deck .tar.gz with +x permissions
+        run: |
+          chmod +x scripts/build-linux-release.sh
+          ./scripts/build-linux-release.sh \
+            --version "${{ needs.build-windows.outputs.version }}" \
+            --agent-jar "dist-in/rw-tas-agent.jar" \
+            --skip-build
+
+      - name: Upload Linux release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/RW-TAS-v${{ needs.build-windows.outputs.version }}-Linux.tar.gz
+            dist/SHA256SUMS-linux.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release as github-actions[bot]
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows & Linux release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-stage
+          merge-multiple: true
+
+      - name: Assemble unified SHA256SUMS.txt & verify checksums
+        run: |
+          VER="${{ needs.build-windows.outputs.version }}"
+          mkdir -p release-out
+          cp "release-stage/RW-TAS-v${VER}-Windows-Portable.zip" release-out/
+          cp "release-stage/RW-TAS-v${VER}-Linux.tar.gz" release-out/
+          cp "release-stage/RW-TAS-v${VER}-Lite.zip" release-out/
+          cat release-stage/SHA256SUMS-windows.txt release-stage/SHA256SUMS-linux.txt | sort -k2 > release-out/SHA256SUMS.txt
+          (cd release-out && sha256sum -c SHA256SUMS.txt)
+
+      - name: Generate Release Notes from CHANGELOG.md
+        run: |
+          python3 - "${{ needs.build-windows.outputs.version }}" "${{ needs.build-windows.outputs.tag }}" > release-out/release-notes.md <<'PY'
+          import re
+          import sys
+          import textwrap
+          from pathlib import Path
+
+          ver, tag = sys.argv[1], sys.argv[2]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^---$|^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          section = m.group(1).strip() if m else f"See `CHANGELOG.md` and `README.md` for full details on {tag}."
+
+          header = textwrap.dedent(f"""\
+              ## RW-TAS {tag} (Windows PC & Linux / Steam Deck — Steam Rusted Warfare v1.15)
+
+              > **Developer Respect & Compliance Notice:** Unofficial, clean-room, strictly singleplayer-only fan project (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0). Zero game assets, zero Steam directory edits, hard-disabled in multiplayer.
+
+              ### Downloads
+              - **`RW-TAS-v{ver}-Windows-Portable.zip`** *(Recommended for Windows)* — Self-contained bundle including unmodified official CPython + Tkinter, `rw-tas-agent.jar`, TAStudio Companion, and `Launch-RW-TAS.bat`. Extract outside your Steam folder and double-click `Launch-RW-TAS.bat`.
+              - **`RW-TAS-v{ver}-Linux.tar.gz`** *(Recommended for Linux / Steam Deck)* — Native tarball with executable `+x` launchers (`Launch-RW-TAS.sh` & `scripts/*.sh`), `rw-tas-agent.jar`, and TAStudio Companion. Extract outside your Steam folder and run `./Launch-RW-TAS.sh`.
+              - **`RW-TAS-v{ver}-Lite.zip`** — Compact cross-platform package (< 1 MB) for users with system Python `3.10+` & Tkinter installed.
+              - **`SHA256SUMS.txt`** — SHA-256 verification checksums for all three archives.
+
+              ---
+
+              ### What's New in {tag}
+          """)
+          print(header.rstrip() + "\n\n" + section)
+          PY
+          cat release-out/release-notes.md
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $ver = "${{ steps.meta.outputs.version }}"
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $portableZip = "dist/RW-TAS-v$ver-Windows-Portable.zip"
-          $liteZip = "dist/RW-TAS-v$ver-Lite.zip"
-          $sums = "dist/SHA256SUMS.txt"
-
-          $notesTemplate = @'
-          ## RW-TAS __TAG__ (Windows PC — Steam Rusted Warfare v1.15)
-
-          > **Developer Respect & Compliance Notice:** Unofficial, clean-room, strictly singleplayer-only fan project (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0). Zero game assets, zero Steam directory edits, hard-disabled in multiplayer.
-
-          ### Downloads
-          - **`RW-TAS-v__VER__-Windows-Portable.zip`** *(Recommended)* — Self-contained bundle including unmodified official CPython + Tkinter, `rw-tas-agent.jar`, TAStudio Companion, and `Launch-RW-TAS.bat`. Extract outside your Steam folder and double-click `Launch-RW-TAS.bat`.
-          - **`RW-TAS-v__VER__-Lite.zip`** — Compact package (< 1 MB) for users with system Python `3.10+` & Tkinter installed.
-          - **`SHA256SUMS.txt`** — SHA-256 verification checksums for both archives.
-
-          See `CHANGELOG.md` and `README.md` for full details.
-          '@
-          $notes = $notesTemplate.Replace('__TAG__', $tag).Replace('__VER__', $ver)
-
-          gh release create $tag $portableZip $liteZip $sums `
-            --title "RW-TAS $tag" `
-            --notes $notes
+          VER="${{ needs.build-windows.outputs.version }}"
+          TAG="${{ needs.build-windows.outputs.tag }}"
+          gh release create "${TAG}" \
+            "release-out/RW-TAS-v${VER}-Windows-Portable.zip" \
+            "release-out/RW-TAS-v${VER}-Linux.tar.gz" \
+            "release-out/RW-TAS-v${VER}-Lite.zip" \
+            "release-out/SHA256SUMS.txt" \
+            --title "RW-TAS ${TAG}" \
+            --notes-file release-out/release-notes.md

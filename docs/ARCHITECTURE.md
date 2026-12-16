@@ -1,6 +1,6 @@
 # RW-TAS Architecture & Safety Design
 
-> **Clean-Room Technical Overview** for **RW-TAS v1.0** (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0).
+> **Clean-Room Technical Overview** for **RW-TAS v1.1** (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0).
 > This document describes RW-TAS's runtime architecture, cross-architecture determinism guarantees, main-thread IPC protocol, and defense-in-depth Python scripting sandbox. It intentionally contains zero game source code, zero game assets, and zero obfuscated binary symbol tables.
 
 ---
@@ -149,15 +149,16 @@ sequenceDiagram
   - Simulation Control: `control.pause`, `control.resume`, `control.togglePause`, `control.step`, `control.setSpeed`, `control.setTurbo`, `control.dismissModal`
   - Savestates & Seeking: `savestate.saveSlot`, `savestate.loadSlot`, `savestate.rewindGreenzone`, `savestate.rewindTickZero`, `savestate.loadGreenzoneTick`, `savestate.captureGreenzone`, `seek.toTick`, `seek.cancel`
   - Movie & Linting: `movie.get`, `movie.setMode`, `movie.startRecording`, `movie.save`, `movie.load`, `movie.addCommand`, `movie.addCommands`, `movie.updateCommand`, `movie.deleteCommand`, `movie.shiftCommands`, `movie.replaceAll`, `movie.clearStaged`, `movie.verify`, `movie.remap`, `movie.lintReport`, `movie.applyLint`, `movie.lintCancel`
-  - Read-Only Inspection & Export: `memory.units`, `memory.teams`, `hash.capture`, `replay.exportMovie`, `replay.abortExport`
+  - Read-Only Inspection, Configuration & Export: `memory.units`, `memory.teams`, `memory.map`, `hash.capture` (with optional `includeDump` & `includeSidecar`), `hotkeys.get`, `hotkeys.set`, `overlay.getConfig`, `overlay.setConfig`, `replay.exportMovie`, `replay.abortExport`
+  - **Strictly Multiplayer-Locked:** All mutating, telemetry, hotkey, and overlay endpoints return JSON-RPC `-32010` whenever `multiplayerLocked` is active.
 
 ---
 
 ## 5. Python Companion Design & AST + Runtime Script Sandbox
 
 The TAStudio Companion (`companion/`) is built purely on **Python 3.10+ stdlib + Tkinter/ttk** with zero third-party runtime dependencies:
-- **Modular UI Composition (`companion/ui/`):** `TaStudioApp` composes focused mixins (`TimelineMixin`, `BranchesMixin`, `OptimizerMixin`, `LintMixin`), modal dialogs (`CommandEditorDialog`, `BranchDiffDialog`, `LaunchSettingsDialog`), pure ASCII numeric keystroke validators (`validators.py`), and a bounded 100-entry `TimelineUndoStack` (`undo_history.py`).
-- **One-Click Launcher (`companion/launcher.py`):** Auto-detects Steam libraries via Windows Registry (`HKCU\Software\Valve\Steam` / `HKLM`) and Valve `libraryfolders.vdf`, locates `rw-tas-agent.jar` in either portable release or Gradle checkout layouts, spawns RW's bundled 64-bit or 32-bit JVM with `-javaagent`, and polls `127.0.0.1` to connect automatically.
+- **Modular UI Composition (`companion/ui/`):** `TaStudioApp` composes focused mixins (`TimelineMixin`, `MinimapMixin`, `BranchesMixin`, `OptimizerMixin`, `LintMixin`), modal dialogs (`CommandEditorDialog`, `BranchDiffDialog`, `LaunchSettingsDialog`, `PreferencesDialog`), pure ASCII numeric keystroke validators (`validators.py`), persistent preferences (`preferences.py`), and a bounded 100-entry cross-seed `TimelineUndoStack` (`undo_history.py`).
+- **Cross-Platform One-Click Launcher (`companion/launcher.py`):** Auto-detects Steam libraries on Windows (Registry + `libraryfolders.vdf`) and Linux / Steam Deck (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak Steam, `/run/media/mmcblk0p1`), locates `rw-tas-agent.jar`, spawns RW's bundled JVM with `-javaagent` and platform-appropriate classpath/native library paths, and powers both interactive launches and `ParallelWorkerPool` (`companion/parallel_optimizer.py`) / `desync_bisector.py` silent worker pools.
 
 ### Defense-in-Depth Script Sandbox (`companion/scripting.py` & `companion/script_ide.py`)
 Because players may paste or share community TAS macro and optimizer scripts, RW-TAS enforces two independent security and stability layers:

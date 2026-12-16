@@ -54,9 +54,9 @@ public final class MovieHeader {
     private final String mapHash;
     private final List<ModEntry> mods;
     private final String gameMode;
-    private final int initialSeed;
+    private int initialSeed;
     private final float fixedTickDt;
-    private final int aiDifficulty;
+    private int aiDifficulty;
     private int rerecordCount;
     private int totalTicks;
     private String author;
@@ -150,16 +150,24 @@ public final class MovieHeader {
         return gameMode;
     }
 
-    public int getInitialSeed() {
+    public synchronized int getInitialSeed() {
         return initialSeed;
+    }
+
+    public synchronized void setInitialSeed(int seed) {
+        this.initialSeed = seed;
     }
 
     public float getFixedTickDt() {
         return fixedTickDt;
     }
 
-    public int getAiDifficulty() {
+    public synchronized int getAiDifficulty() {
         return aiDifficulty;
+    }
+
+    public synchronized void setAiDifficulty(int difficulty) {
+        this.aiDifficulty = difficulty;
     }
 
     public synchronized int getRerecordCount() {

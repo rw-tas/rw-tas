@@ -181,4 +181,38 @@ class MovieLinterTest {
         assertEquals("broken_pre_remap_3000", movie.getCheckpoints().get(Integer.valueOf(3000)));
         assertEquals("broken_pre_remap_3467", movie.getCheckpoints().get(Integer.valueOf(3467)));
     }
+
+    @Test
+    void cascadingEarlyProductionShiftRemapsMultipleDownstreamUnitsDistinctly() {
+        TasMovie movie = emptyMovie();
+        // Original run produced tanks 200, 201, 202 at ticks 100, 200, 300.
+        movie.registerUnit(new UnitMetadata(200L, "tank#1", "tank", 0, 100, 300f, 300f));
+        movie.registerUnit(new UnitMetadata(201L, "tank#2", "tank", 0, 200, 310f, 300f));
+        movie.registerUnit(new UnitMetadata(202L, "tank#3", "tank", 0, 300, 320f, 300f));
+
+        // After inserting an extra builder at tick 20 (taking ID 200), all 3 tanks shifted by +1 -> 201, 202, 203!
+        UnitTracker tracker = new UnitTracker();
+        List<UnitTracker.LiveUnitInfo> live = Arrays.asList(
+                new UnitTracker.LiveUnitInfo(200L, "builder", 0, 100f, 100f, true, false, false),
+                new UnitTracker.LiveUnitInfo(201L, "tank", 0, 302f, 300f, true, false, false),
+                new UnitTracker.LiveUnitInfo(202L, "tank", 0, 312f, 300f, true, false, false),
+                new UnitTracker.LiveUnitInfo(203L, "tank", 0, 322f, 300f, true, false, false)
+        );
+        tracker.scan(live, 350);
+
+        // Command at T400 commands all 3 shifted tanks using their old IDs (200, 201, 202) and symbolic tags.
+        TasCommand groupCmd = new TasCommand(
+                400, 0, 0, null, new long[]{200L, 201L, 202L}, new String[]{"tank#1", "tank#2", "tank#3"},
+                TasWaypoint.move(900f, 900f), null, null, null, -1L, null, null, null,
+                false, false, false, false, false, (short) 0, false, 0f, 0f, 0);
+
+        List<MovieLinter.LintIssue> issues = new ArrayList<MovieLinter.LintIssue>();
+        List<TasCommand> proposed = new ArrayList<TasCommand>();
+        int changed = MovieLinter.lintCommandsAtTick(
+                400, Collections.singletonList(groupCmd), movie, tracker, live, Collections.<Long>emptySet(), issues, proposed);
+
+        assertEquals(1, changed);
+        assertEquals(3, issues.size(), "All 3 shifted tank actors must be detected");
+        assertArrayEquals(new long[]{201L, 202L, 203L}, proposed.get(0).unitIds);
+    }
 }

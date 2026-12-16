@@ -3,7 +3,7 @@ param(
     [switch]$InitGit,
     [string]$AuthorName = "RW-TAS Contributors",
     [string]$AuthorEmail = "rw-tas-contributors@users.noreply.github.com",
-    [string]$CommitMessage = "RW-TAS v1.0.0 - Initial public release"
+    [string]$CommitMessage = "RW-TAS v1.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,6 +89,8 @@ logs/
 *.rwreplay
 *.rwsave
 rwtas-launcher.json
+rwtas-preferences.json
+rwtas-hotkeys.properties
 runs/
 captures/
 
@@ -143,7 +145,7 @@ Write-Host "[EXPORT] Running strict clean-room public hygiene audit..."
 $violations = New-Object System.Collections.Generic.List[string]
 
 $exportedFiles = Get-ChildItem -Path $OutputDir -Recurse -File
-$forbiddenNamesRegex = '(?i)(^|/)(MAPPINGS|PLAN|STATUS|AGENTS)\.md$|(^|/)\.antigravityignore$|(^|/)\.agents(/|$)|(^|/)_local_ref(/|$)|(^|/)rwtas-launcher\.json$|vineflower'
+$forbiddenNamesRegex = '(?i)(^|/)(MAPPINGS|PLAN|STATUS|AGENTS)\.md$|(^|/)\.antigravityignore$|(^|/)\.agents(/|$)|(^|/)_local_ref(/|$)|(^|/)rwtas-(launcher|preferences)\.json$|(^|/)rwtas-hotkeys\.properties$|vineflower'
 $personalPathRegex = '(?i)([A-Z]:\\+Users\\+[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+)'
 $internalRefRegex = '(?i)(MAPPINGS\.md|PLAN\.md|STATUS\.md|AGENTS\.md|_local_ref|vineflower)'
 $obfuscatedDocRegex = '(?i)(com[./]corrodinggames|\bjavap\b|\bdecompil)'
@@ -166,7 +168,7 @@ foreach ($f in $exportedFiles) {
     if ($text -match $personalPathRegex) {
         $violations.Add("Personal user path detected in $rel")
     }
-    $isSelfAuditScript = ($rel -eq "scripts/export-public-repo.ps1") -or ($rel -eq "scripts/build-release.ps1")
+    $isSelfAuditScript = ($rel -eq "scripts/export-public-repo.ps1") -or ($rel -eq "scripts/build-release.ps1") -or ($rel -eq "scripts/build-linux-release.sh")
     if (-not $isSelfAuditScript -and ($text -match $internalRefRegex)) {
         $violations.Add("Internal doc / reverse-engineering reference detected in $rel")
     }

@@ -253,6 +253,49 @@ class TasIpcServerTest {
             assertEquals(1, MinimalJson.getInt(del10Res, "greenzoneInvalidated", -1));
             assertNull(gz.getExact(60));
             assertNotNull(gz.getExact(0));
+
+            // 10. v1.1 Cross-seed / header / checkpoints restoration on movie.replaceAll
+            gz.clear();
+            for (int t : new int[]{0, 60, 120}) {
+                gz.record(makeDummySavestate(t));
+            }
+            String crossSeed = "{\"initialSeed\":99999,\"aiDifficulty\":2,\"checkpoints\":{\"60\":\"abc123\"},\"commands\":["
+                    + "{\"tick\":70,\"team\":0,\"units\":[101],\"wp\":{\"type\":\"move\",\"x\":70.0,\"y\":80.0}},"
+                    + "{\"tick\":150,\"team\":0,\"units\":[101],\"wp\":{\"type\":\"move\",\"x\":350.0,\"y\":160.0}}"
+                    + "]}";
+            Map<String, Object> csResp = rpc(in, out, 19, "movie.replaceAll", crossSeed);
+            Map<String, Object> csRes = MinimalJson.getObject(csResp, "result");
+            assertEquals(Boolean.TRUE, csRes.get("headerChanged"));
+            assertEquals(99999, MinimalJson.getInt(csRes, "initialSeed", -1));
+            assertEquals(2, MinimalJson.getInt(csRes, "aiDifficulty", -1));
+            assertEquals(0, MinimalJson.getInt(csRes, "earliestEditedTick", -1));
+            assertEquals(2, MinimalJson.getInt(csRes, "greenzoneInvalidated", -1));
+            assertEquals("abc123", movie.getCheckpoints().get(Integer.valueOf(60)));
+            assertNull(gz.getExact(60));
+            assertNotNull(gz.getExact(0));
+
+            // 11. v1.1 Configurable Hotkeys & HUD Overlay IPC endpoints
+            Map<String, Object> hkGet = MinimalJson.getObject(rpc(in, out, 20, "hotkeys.get", "{}"), "result");
+            assertNotNull(hkGet);
+            assertEquals("US", hkGet.get("preset"));
+            Map<String, Object> hkSet = MinimalJson.getObject(
+                    rpc(in, out, 21, "hotkeys.set", "{\"preset\":\"QWERTZ\",\"bindings\":{\"step_1\":\"K\"}}"),
+                    "result");
+            assertEquals(Boolean.TRUE, hkSet.get("ok"));
+            assertEquals("QWERTZ", hkSet.get("preset"));
+            assertEquals("K", MinimalJson.getString(MinimalJson.getObject(hkSet, "bindings"), "step_1", ""));
+            // Reset back to US so other tests see default state
+            rpc(in, out, 22, "hotkeys.set", "{\"preset\":\"US\"}");
+
+            Map<String, Object> ovSet = MinimalJson.getObject(
+                    rpc(in, out, 23, "overlay.setConfig", "{\"waypointOverlay\":true,\"lookaheadTicks\":420}"),
+                    "result");
+            assertEquals(Boolean.TRUE, ovSet.get("waypointOverlay"));
+            assertEquals(420, MinimalJson.getInt(ovSet, "lookaheadTicks", -1));
+            Map<String, Object> ovGet = MinimalJson.getObject(rpc(in, out, 24, "overlay.getConfig", "{}"), "result");
+            assertEquals(Boolean.TRUE, ovGet.get("waypointOverlay"));
+            assertEquals(420, MinimalJson.getInt(ovGet, "lookaheadTicks", -1));
+            rpc(in, out, 25, "overlay.setConfig", "{\"waypointOverlay\":false,\"lookaheadTicks\":300}");
         } finally {
             keepDraining.set(false);
             drainer.join(2000);

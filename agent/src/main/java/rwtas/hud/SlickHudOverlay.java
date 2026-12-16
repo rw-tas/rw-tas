@@ -25,7 +25,10 @@ public final class SlickHudOverlay {
     private static final int MODE_HIDDEN = 2;
 
     private final Object modeLock = new Object();
+    private final WaypointOverlayRenderer waypointOverlayRenderer = new WaypointOverlayRenderer();
     private volatile int displayMode = MODE_COMPACT;
+    private volatile boolean waypointOverlayEnabled = false;
+    private volatile int waypointOverlayLookaheadTicks = 300;
 
     private Object bgColor;
     private Object textColor;
@@ -43,6 +46,29 @@ public final class SlickHudOverlay {
         synchronized (modeLock) {
             displayMode = (displayMode + 1) % 3;
         }
+    }
+
+    public boolean isWaypointOverlayEnabled() {
+        return waypointOverlayEnabled;
+    }
+
+    public void setWaypointOverlayEnabled(boolean enabled) {
+        this.waypointOverlayEnabled = enabled;
+    }
+
+    public boolean toggleWaypointOverlay() {
+        synchronized (modeLock) {
+            waypointOverlayEnabled = !waypointOverlayEnabled;
+            return waypointOverlayEnabled;
+        }
+    }
+
+    public int getWaypointOverlayLookaheadTicks() {
+        return waypointOverlayLookaheadTicks;
+    }
+
+    public void setWaypointOverlayLookaheadTicks(int ticks) {
+        this.waypointOverlayLookaheadTicks = Math.max(10, Math.min(ticks, 6000));
     }
 
     public void render(Object slickGame, Object container, Object graphics, TasRuntime runtime) {
@@ -65,13 +91,16 @@ public final class SlickHudOverlay {
                 return;
             }
         }
-        if (displayMode == MODE_HIDDEN) {
-            return;
-        }
         if (!EngineBridge.isInTasEligibleMatch(engine)) {
             return;
         }
         if (!SlickGraphicsBridge.ensureInitialized(graphics)) {
+            return;
+        }
+        if (waypointOverlayEnabled) {
+            waypointOverlayRenderer.render(graphics, engine, runtime, waypointOverlayLookaheadTicks);
+        }
+        if (displayMode == MODE_HIDDEN) {
             return;
         }
         ensureColors();
@@ -118,14 +147,38 @@ public final class SlickHudOverlay {
                 Long.valueOf(runtime.getTasRng().getCallCount()),
                 EngineBridge.isVictory(engine) ? "  |  VICTORY" : (EngineBridge.isDefeat(engine) ? "  |  DEFEAT" : ""));
 
-        String line3 = "Keys: [F8/Pause] Pause  [.] +1  [,] +10  [/] +60  [[]/[]] Speed  [\\] Turbo  [F9] Hash  [F7] HUD";
+        HotkeyConfig hk = runtime.getHotkeyManager().getHotkeyConfig();
+        String line3 = "Keys(" + hk.getPresetName() + "): ["
+                + hk.getShortLabel(HotkeyConfig.Action.PAUSE) + "/"
+                + hk.getShortLabel(HotkeyConfig.Action.PAUSE_ALT) + "] Pause  ["
+                + hk.getShortLabel(HotkeyConfig.Action.STEP_1) + "] +1  ["
+                + hk.getShortLabel(HotkeyConfig.Action.STEP_10) + "] +10  ["
+                + hk.getShortLabel(HotkeyConfig.Action.STEP_60) + "] +60  ["
+                + hk.getShortLabel(HotkeyConfig.Action.SPEED_DOWN) + "/"
+                + hk.getShortLabel(HotkeyConfig.Action.SPEED_UP) + "] Spd  ["
+                + hk.getShortLabel(HotkeyConfig.Action.TURBO) + "] Turbo  ["
+                + hk.getShortLabel(HotkeyConfig.Action.HASH_CAPTURE) + "] Hash  ["
+                + hk.getShortLabel(HotkeyConfig.Action.HUD_CYCLE) + "] HUD";
         String line4 = String.format(
                 Locale.ROOT,
-                "States: [Shift+F1-F6] Save  [F1-F6] Load  [Bksp] GZ  [Shift+Bksp] T0  |  Avg S/L: %.1f/%.1f ms",
+                "States: [Shift+%s-%s] Save  [%s-%s] Load  [%s] GZ  [Shift+%s] T0  [%s] Ovly:%s | Avg S/L: %.1f/%.1f ms",
+                hk.getShortLabel(HotkeyConfig.Action.SAVESTATE_1),
+                hk.getShortLabel(HotkeyConfig.Action.SAVESTATE_6),
+                hk.getShortLabel(HotkeyConfig.Action.SAVESTATE_1),
+                hk.getShortLabel(HotkeyConfig.Action.SAVESTATE_6),
+                hk.getShortLabel(HotkeyConfig.Action.GREENZONE_REWIND),
+                hk.getShortLabel(HotkeyConfig.Action.GREENZONE_REWIND),
+                hk.getShortLabel(HotkeyConfig.Action.OVERLAY_TOGGLE),
+                waypointOverlayEnabled ? "ON" : "OFF",
                 Double.valueOf(savestates.getAvgSaveLatencyMs()),
                 Double.valueOf(savestates.getAvgLoadLatencyMs()));
         String movieFileName = movieMgr.getMovieFile() != null ? movieMgr.getMovieFile().getName() : "(unsaved)";
-        String line5 = "Movie: [Shift+F10] Rec  [F10] Play/R+W  [F11] Save  [Shift+F11] Load  [F12] .replay  [Del] Clr  |  " + movieFileName;
+        String line5 = "Movie: [Shift+" + hk.getShortLabel(HotkeyConfig.Action.MOVIE_MODE) + "] Rec  ["
+                + hk.getShortLabel(HotkeyConfig.Action.MOVIE_MODE) + "] Play/R+W  ["
+                + hk.getShortLabel(HotkeyConfig.Action.MOVIE_SAVE) + "] Save  [Shift+"
+                + hk.getShortLabel(HotkeyConfig.Action.MOVIE_SAVE) + "] Load  ["
+                + hk.getShortLabel(HotkeyConfig.Action.REPLAY_EXPORT) + "] .replay  ["
+                + hk.getShortLabel(HotkeyConfig.Action.CLEAR_STAGED) + "] Clr  |  " + movieFileName;
 
         boolean expanded = (displayMode == MODE_EXPANDED);
         boolean hasToast = (toast != null);

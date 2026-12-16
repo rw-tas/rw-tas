@@ -3,6 +3,11 @@ param(
     [int]$Port = 43980,
     [string]$Movie = "",
     [int]$CmdIndex = 0,
+    [string]$CmdIndices = "",
+    [int]$Workers = 1,
+    [ValidateSet("64", "32")]
+    [string]$Arch = "64",
+    [int]$BasePort = 44100,
     [int]$BaselineTick = 0,
     [int]$EvalTick = 0,
     [switch]$AutoCutoff,
@@ -49,8 +54,12 @@ $pyArgs = @(
     "--target-x", "$TargetX",
     "--target-y", "$TargetY",
     "--max-trials", "$MaxTrials",
+    "--workers", "$Workers",
+    "--arch", $Arch,
+    "--base-port", "$BasePort",
     "--seed", "$Seed"
 )
+if ($CmdIndices) { $pyArgs += @("--cmd-indices", $CmdIndices) }
 if ($AutoCutoff){ $pyArgs += "--auto-cutoff" }
 if ($Movie)    { $pyArgs += @("--movie", $Movie) }
 if ($ApplyBest){ $pyArgs += "--apply-best" }

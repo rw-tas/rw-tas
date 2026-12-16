@@ -10,8 +10,16 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Any
 
+from ..preferences import UserPreferences
 from ..rwtas_client import RwTasClient
-from ..rwtas_format import RwtasMovie, load_rwtas_file, save_rwtas_file, summarize_command
+from ..rwtas_format import (
+    RwtasMovie,
+    checkpoints_dict_to_list,
+    checkpoints_list_to_dict,
+    load_rwtas_file,
+    save_rwtas_file,
+    summarize_command,
+)
 from ..undo_history import TimelineUndoStack, UndoEntry
 from .dialogs import CommandEditorDialog
 
@@ -30,6 +38,7 @@ class TimelineMixin:
     latest_state: dict[str, Any]
     movie_commands: list[dict[str, Any]]
     movie_header: dict[str, Any] | None
+    movie_checkpoints: dict[str, str]
     offline_movie: RwtasMovie | None
     undo_stack: TimelineUndoStack
     _last_gz_ticks: list[int]
@@ -53,6 +62,8 @@ class TimelineMixin:
     cmd_tree: ttk.Treeview
     btn_undo: ttk.Button
     btn_redo: ttk.Button
+    recent_menu: tk.Menu
+    user_prefs: UserPreferences
 
     if TYPE_CHECKING:
 
@@ -62,10 +73,13 @@ class TimelineMixin:
         def _refresh_movie_async(self) -> None:
             return None
 
-        def _refresh_branches(self) -> None:
+        def _refresh_branches(self, preserve_filter: bool = False) -> None:
             return None
 
         def _set_local_toast(self, message: str, hold_seconds: float = 4.0) -> None:
+            return None
+
+        def _record_recent_movie(self, path: str | Path) -> None:
             return None
 
     def _build_timeline_tab(self) -> None:
@@ -78,6 +92,7 @@ class TimelineMixin:
         ttk.Button(toolbar, text="Seek -> Cmd", command=self._seek_to_selected_command).pack(side="left", padx=2)
         ttk.Button(toolbar, text="+ Add Cmd", command=self._add_command_dialog).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Edit Cmd", command=self._edit_selected_command).pack(side="left", padx=2)
+        ttk.Button(toolbar, text="Copy Cmd", command=self._duplicate_selected_command).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Delete Cmd", command=self._delete_selected_command).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Shift Ticks (±Δ)", command=self._shift_commands_dialog).pack(side="left", padx=2)
         ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=5)
@@ -90,6 +105,10 @@ class TimelineMixin:
         ttk.Checkbutton(toolbar, text="Auto-Resync", variable=self.var_auto_resync).pack(side="left", padx=(6, 4))
         ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=6)
         ttk.Button(toolbar, text="Load .rwtas...", command=self._load_movie_dialog).pack(side="left", padx=2)
+        mb_recent = ttk.Menubutton(toolbar, text="Recent")
+        self.recent_menu = tk.Menu(mb_recent, tearoff=False, bg="#141820", fg="#eceff4")
+        mb_recent.configure(menu=self.recent_menu)
+        mb_recent.pack(side="left", padx=(0, 2))
         ttk.Button(toolbar, text="Save .rwtas...", command=self._save_movie_dialog).pack(side="left", padx=2)
 
         ttk.Label(toolbar, text="Filter:").pack(side="right", padx=(6, 2))
@@ -116,7 +135,7 @@ class TimelineMixin:
         cols = ("tick", "seq", "team", "units", "kind", "target", "flags")
         tree_frm = ttk.Frame(tab)
         tree_frm.pack(fill="both", expand=True)
-        self.cmd_tree = ttk.Treeview(tree_frm, columns=cols, show="headings", selectmode="browse")
+        self.cmd_tree = ttk.Treeview(tree_frm, columns=cols, show="headings", selectmode="extended")
         widths = {"tick": 70, "seq": 45, "team": 50, "units": 220, "kind": 160, "target": 260, "flags": 90}
         headers = {
             "tick": "Tick",
@@ -564,7 +583,9 @@ class TimelineMixin:
         if before_commands is None:
             self._opt_pre_search_commands = None
         snap = self.movie_commands if before_commands is None else before_commands
-        self.undo_stack.push(label, snap)
+        hdr = copy.deepcopy(self.movie_header) if self.movie_header is not None else None
+        cps = dict(self.movie_checkpoints) if hasattr(self, "movie_checkpoints") else None
+        self.undo_stack.push(label, snap, before_header=hdr, before_checkpoints=cps)
         self._update_undo_redo_buttons()
 
     def _update_undo_redo_buttons(self) -> None:
@@ -600,15 +621,31 @@ class TimelineMixin:
         self._redo_timeline()
         return "break"
 
+    def _on_ctrl_d(self, _event: Any = None) -> str | None:
+        if self._is_text_input_focused():
+            return None
+        self._duplicate_selected_command()
+        return "break"
+
     def _undo_timeline(self) -> None:
-        entry = self.undo_stack.undo(self.movie_commands)
+        cur_cps = dict(self.movie_checkpoints) if hasattr(self, "movie_checkpoints") else None
+        entry = self.undo_stack.undo(
+            self.movie_commands,
+            current_header=self.movie_header,
+            current_checkpoints=cur_cps,
+        )
         if entry is None:
             self._set_local_toast("Nothing to undo.", hold_seconds=2.5)
             return
         self._apply_history_snapshot("Undo", entry)
 
     def _redo_timeline(self) -> None:
-        entry = self.undo_stack.redo(self.movie_commands)
+        cur_cps = dict(self.movie_checkpoints) if hasattr(self, "movie_checkpoints") else None
+        entry = self.undo_stack.redo(
+            self.movie_commands,
+            current_header=self.movie_header,
+            current_checkpoints=cur_cps,
+        )
         if entry is None:
             self._set_local_toast("Nothing to redo.", hold_seconds=2.5)
             return
@@ -617,13 +654,36 @@ class TimelineMixin:
     def _apply_history_snapshot(self, action: str, entry: UndoEntry) -> None:
         self._update_undo_redo_buttons()
         cmds = list(entry.commands)
+        hdr = copy.deepcopy(entry.header) if entry.header is not None else None
+        cps = dict(entry.checkpoints) if entry.checkpoints is not None else None
+        init_seed: int | None = None
+        ai_diff: int | None = None
+        if isinstance(hdr, dict):
+            if "initialSeed" in hdr and hdr["initialSeed"] is not None:
+                try:
+                    init_seed = int(hdr["initialSeed"])
+                except (ValueError, TypeError):
+                    pass
+            if "aiDifficulty" in hdr and hdr["aiDifficulty"] is not None:
+                try:
+                    ai_diff = int(hdr["aiDifficulty"])
+                except (ValueError, TypeError):
+                    pass
+
         cli = self.client
         if cli is not None and cli.connected:
             auto_resync = bool(self.var_auto_resync.get())
 
             def worker() -> None:
                 try:
-                    res = cli.replace_all_commands(cmds, increment_rerecord=False, auto_resync=auto_resync)
+                    res = cli.replace_all_commands(
+                        cmds,
+                        increment_rerecord=False,
+                        auto_resync=auto_resync,
+                        initial_seed=init_seed,
+                        ai_difficulty=ai_diff,
+                        checkpoints=cps,
+                    )
                     mv = cli.get_movie()
                     self._ui_queue.put(("movie", mv))
                     self._ui_queue.put(("undo_applied", (action, entry.label, res)))
@@ -634,10 +694,20 @@ class TimelineMixin:
         else:
             if self.offline_movie is not None:
                 self.offline_movie.commands = copy.deepcopy(cmds)
+                if hdr is not None:
+                    self.offline_movie.header = copy.deepcopy(hdr)
+                if cps is not None:
+                    self.offline_movie.checkpoints = checkpoints_dict_to_list(cps)
                 self.offline_movie.sort_and_normalize_commands()
+                self.movie_header = self.offline_movie.header
                 self.movie_commands = list(self.offline_movie.commands)
+                self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
             else:
                 self.movie_commands = copy.deepcopy(cmds)
+                if hdr is not None:
+                    self.movie_header = copy.deepcopy(hdr)
+                if cps is not None:
+                    self.movie_checkpoints = dict(cps)
             self._refresh_command_table()
             self._set_local_toast(f"{action}: {entry.label}")
 
@@ -685,6 +755,28 @@ class TimelineMixin:
             )
         elif self.offline_movie is not None:
             self.offline_movie.commands[idx] = dlg.result
+            self.offline_movie.sort_and_normalize_commands()
+            self.movie_commands = list(self.offline_movie.commands)
+            self._refresh_command_table()
+
+    def _duplicate_selected_command(self) -> None:
+        idx = self._selected_command_index()
+        if idx is None or idx >= len(self.movie_commands):
+            return
+        src = copy.deepcopy(self.movie_commands[idx])
+        src.pop("seq", None)
+        dlg = CommandEditorDialog(self.root, f"Copy Command @T{src.get('tick', 0)}", initial=src)
+        if dlg.result is None:
+            return
+        self._push_undo(f"Copy Cmd @T{dlg.result.get('tick', 0)}")
+        if self.client is not None and self.client.connected:
+            self._rpc_async(
+                "movie.addCommand",
+                {"command": dlg.result, "autoResync": bool(self.var_auto_resync.get())},
+                refresh_movie=True,
+            )
+        elif self.offline_movie is not None:
+            self.offline_movie.commands.append(dlg.result)
             self.offline_movie.sort_and_normalize_commands()
             self.movie_commands = list(self.offline_movie.commands)
             self._refresh_command_table()
@@ -740,28 +832,40 @@ class TimelineMixin:
             self._refresh_command_table()
 
     def _load_movie_dialog(self) -> None:
+        init_dir = self.user_prefs.last_movie_dir if hasattr(self, "user_prefs") else ""
         path = filedialog.askopenfilename(
             title="Load .rwtas Movie",
+            initialdir=init_dir if (init_dir and Path(init_dir).is_dir()) else None,
             filetypes=[("RW-TAS Movie", "*.rwtas"), ("All Files", "*.*")],
         )
         if not path:
             return
+        self._load_movie_from_path(path)
+
+    def _load_movie_from_path(self, path: str) -> None:
+        if not path:
+            return
         if self.client is not None and self.client.connected:
             self._rpc_async("movie.load", {"path": path}, refresh_movie=True)
+            self._record_recent_movie(path)
         else:
             try:
                 self.offline_movie = load_rwtas_file(path)
                 self.movie_header = self.offline_movie.header
                 self.movie_commands = list(self.offline_movie.commands)
+                self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
                 self._refresh_command_table()
                 self._refresh_branches()
+                self._record_recent_movie(path)
                 self._set_local_toast(f"Loaded offline: {Path(path).name}")
             except Exception as exc:
                 messagebox.showerror("Load Failed", str(exc))
 
     def _save_movie_dialog(self) -> None:
+        init_dir = self.user_prefs.last_movie_dir if hasattr(self, "user_prefs") else ""
         path = filedialog.asksaveasfilename(
             title="Save .rwtas Movie",
+            initialdir=init_dir if (init_dir and Path(init_dir).is_dir()) else None,
             defaultextension=".rwtas",
             filetypes=[("RW-TAS Movie", "*.rwtas"), ("All Files", "*.*")],
         )
@@ -769,9 +873,11 @@ class TimelineMixin:
             return
         if self.client is not None and self.client.connected:
             self._rpc_async("movie.save", {"path": path})
+            self._record_recent_movie(path)
         elif self.offline_movie is not None:
             try:
                 save_rwtas_file(path, self.offline_movie)
+                self._record_recent_movie(path)
                 self.var_toast.set(f"Saved offline: {Path(path).name}")
             except Exception as exc:
                 messagebox.showerror("Save Failed", str(exc))

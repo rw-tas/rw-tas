@@ -8,6 +8,7 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.util.CheckClassAdapter;
 import rwtas.core.HookHealth;
+import rwtas.hud.HotkeyConfig;
 import rwtas.hud.HotkeyManager;
 import rwtas.mappings.Rw115Mappings;
 
@@ -150,7 +151,18 @@ class BytecodeTransformVerificationTest {
             assertEquals(inputClass.getField("KEY_F11").getInt(null), HotkeyManager.KEY_F11);
             assertEquals(inputClass.getField("KEY_F12").getInt(null), HotkeyManager.KEY_F12);
             assertEquals(inputClass.getField("KEY_PAUSE").getInt(null), HotkeyManager.KEY_PAUSE);
+            assertEquals(inputClass.getField("KEY_INSERT").getInt(null), HotkeyManager.KEY_INSERT);
             assertEquals(inputClass.getField("KEY_DELETE").getInt(null), HotkeyManager.KEY_DELETE);
+            for (java.util.Map.Entry<String, Integer> e : HotkeyConfig.getKnownKeyNames().entrySet()) {
+                if ("NONE".equals(e.getKey())) {
+                    assertEquals(0, e.getValue().intValue());
+                } else {
+                    assertEquals(
+                            inputClass.getField("KEY_" + e.getKey()).getInt(null),
+                            e.getValue().intValue(),
+                            "Mismatch for HotkeyConfig key name: " + e.getKey());
+                }
+            }
         }
     }
 

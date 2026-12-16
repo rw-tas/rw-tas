@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import queue
 import subprocess
@@ -23,12 +24,19 @@ from .launcher import (
     save_launcher_config,
 )
 from .optimizer import OptimizationResult
+from .preferences import (
+    UserPreferences,
+    load_user_preferences,
+    save_user_preferences,
+    write_hotkeys_properties,
+)
 from .rwtas_client import RwTasClient
-from .rwtas_format import RwtasMovie
+from .rwtas_format import RwtasMovie, checkpoints_dict_to_list, checkpoints_list_to_dict
 from .script_ide import TasScriptIdeFrame
 from .ui.branches_mixin import BranchesMixin
-from .ui.dialogs import BranchDiffDialog, CommandEditorDialog, LaunchSettingsDialog
+from .ui.dialogs import BranchDiffDialog, CommandEditorDialog, LaunchSettingsDialog, PreferencesDialog
 from .ui.lint_mixin import LintMixin
+from .ui.minimap_mixin import MinimapMixin
 from .ui.optimizer_mixin import OptimizerMixin
 from .ui.timeline_mixin import TimelineMixin
 from .ui.validators import (
@@ -49,6 +57,7 @@ __all__ = [
     "CommandEditorDialog",
     "DEFAULT_EXAMPLE_SCRIPT",
     "LaunchSettingsDialog",
+    "PreferencesDialog",
     "SPEED_CHOICES",
     "TaStudioApp",
     "WAYPOINT_TYPES",
@@ -86,16 +95,31 @@ def _ensure_tcl_tk_env() -> None:
     _resolve_tcl_tk_dir("TK_LIBRARY", "tk", "tk.tcl")
 
 
-class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
+class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, LintMixin):
     """Main Tkinter/ttk TAStudio Companion Window."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 43980, auto_connect: bool = True) -> None:
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 43980,
+        auto_connect: bool = True,
+        preferences_path: Path | None = None,
+        save_prefs_on_close: bool = True,
+    ) -> None:
         _ensure_tcl_tk_env()
         self.root = tk.Tk()
         self._closing: bool = False
+        self._preferences_path: Path | None = preferences_path
+        self._save_prefs_on_close: bool = save_prefs_on_close
+        self.user_prefs: UserPreferences = load_user_preferences(preferences_path)
         self.root.title("RW-TAS Studio — Rusted Warfare 1.15 Companion")
-        self.root.geometry("1220x780")
+        try:
+            self.root.geometry(self.user_prefs.window_geometry or "1220x780")
+        except tk.TclError:
+            self.root.geometry("1220x780")
         self.root.minsize(960, 620)
+        if self.user_prefs.window_maximized:
+            self._apply_window_maximized(True)
 
         apply_dark_theme(self.root)
 
@@ -104,6 +128,7 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self.latest_state: dict[str, Any] = {}
         self.movie_commands: list[dict[str, Any]] = []
         self.movie_header: dict[str, Any] | None = None
+        self.movie_checkpoints: dict[str, str] = {}
         self.offline_movie: RwtasMovie | None = None
         self.last_units: list[dict[str, Any]] = []
         self.last_teams: list[dict[str, Any]] = []
@@ -140,14 +165,15 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self.var_gz_info = tk.StringVar(self.root, value="Greenzone: 0 snapshots")
         self.var_toast = tk.StringVar(self.root, value="")
         self.var_seek_tick = tk.StringVar(self.root, value="0")
-        self.var_auto_resync = tk.BooleanVar(self.root, value=True)
+        self.var_auto_resync = tk.BooleanVar(self.root, value=self.user_prefs.auto_resync)
         self.var_view_info = tk.StringVar(self.root, value="View: T0..T100 (Wheel=Zoom, RightDrag=Pan)")
 
         self.var_mem_filter = tk.StringVar(self.root, value="")
-        self.var_mem_player_only = tk.BooleanVar(self.root, value=False)
+        self.var_mem_player_only = tk.BooleanVar(self.root, value=self.user_prefs.mem_player_only)
         self.var_mem_selected_only = tk.BooleanVar(self.root, value=False)
-        self.var_mem_autorefresh = tk.BooleanVar(self.root, value=True)
+        self.var_mem_autorefresh = tk.BooleanVar(self.root, value=self.user_prefs.mem_autorefresh)
         self.var_cmd_filter = tk.StringVar(self.root, value="")
+        self.var_hud_overlay = tk.BooleanVar(self.root, value=self.user_prefs.hud_waypoint_overlay)
 
         # Optimizer tab state
         self._opt_cancel_event = threading.Event()
@@ -164,6 +190,8 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self._vcmd_int = (self.root.register(is_valid_int_input), "%P")
         self._vcmd_ufloat = (self.root.register(is_valid_ufloat_input), "%P")
         self._vcmd_float = (self.root.register(is_valid_float_input), "%P")
+        self._vcmd_cmd_ids = (self.root.register(is_valid_unit_id_list_input), "%P")
+        self._init_minimap_state()
 
         # Phase 8 Lint & Remap tab state
         self._lint_was_active: bool = False
@@ -187,6 +215,7 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self.var_opt_dxy_range = tk.StringVar(self.root, value="40")
         self.var_opt_dxy_step = tk.StringVar(self.root, value="20")
         self.var_opt_max_trials = tk.StringVar(self.root, value="20")
+        self.var_opt_workers = tk.StringVar(self.root, value="1")
         self.var_opt_seed = tk.StringVar(self.root, value="42")
         self.var_opt_target_x = tk.StringVar(self.root, value="0")
         self.var_opt_target_y = tk.StringVar(self.root, value="0")
@@ -202,6 +231,7 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
             "notif": self._handle_ui_notif,
             "movie": self._apply_movie,
             "memory": self._handle_ui_memory,
+            "map_data": self._handle_ui_map_data,
             "rpc_ok": self._handle_ui_rpc_ok,
             "rpc_err": self._handle_ui_rpc_err,
             "branch_saved": self._handle_ui_branch_saved,
@@ -237,7 +267,8 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         ttk.Button(top, text="Launch RW", style="Accent.TButton", command=self._launch_rw_one_click).pack(
             side="left", padx=(0, 2)
         )
-        ttk.Button(top, text="Setup...", command=self._open_launch_settings).pack(side="left", padx=(0, 6))
+        ttk.Button(top, text="Setup...", command=self._open_launch_settings).pack(side="left", padx=(0, 2))
+        ttk.Button(top, text="Prefs / Keys...", command=self._open_preferences_dialog).pack(side="left", padx=(0, 6))
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=4)
 
         ttk.Label(top, text="Host:").pack(side="left")
@@ -287,6 +318,12 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
 
         ttk.Button(top, text="Hash (F9)", command=self._capture_hash).pack(side="right", padx=2)
         ttk.Button(top, text="Export .replay", command=self._export_replay).pack(side="right", padx=2)
+        ttk.Checkbutton(
+            top,
+            text="HUD Overlay",
+            variable=self.var_hud_overlay,
+            command=self._on_hud_overlay_toggled,
+        ).pack(side="right", padx=(2, 6))
 
         # 2. Live Telemetry Strip & Safety/Compatibility Alert Banner
         self.strip_frame = ttk.Frame(self.root, padding=(10, 2))
@@ -381,22 +418,33 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self.notebook.pack(fill="both", expand=True, padx=8, pady=(2, 8))
 
         self._build_timeline_tab()
+        self._build_minimap_tab()
         self._build_memory_watch_tab()
         self._build_scripting_tab()
         self._build_branches_tab()
         self._build_optimizer_tab()
         self._build_lint_tab()
 
-        # Global Timeline Undo / Redo shortcuts (skip when focus is inside a text/entry editor)
+        # Global Timeline Undo / Redo / Duplicate shortcuts (skip when focus is inside a text/entry editor)
         self.root.bind("<Control-z>", self._on_ctrl_z)
         self.root.bind("<Control-Z>", self._on_ctrl_z)
         self.root.bind("<Control-y>", self._on_ctrl_y)
         self.root.bind("<Control-Y>", self._on_ctrl_y)
         self.root.bind("<Control-Shift-Z>", self._on_ctrl_y)
+        self.root.bind("<Control-d>", self._on_ctrl_d)
+        self.root.bind("<Control-D>", self._on_ctrl_d)
         self._update_undo_redo_buttons()
+        self._rebuild_recent_movies_menu()
+        try:
+            tab_count = len(self.notebook.tabs())
+            if 0 <= self.user_prefs.active_tab < tab_count:
+                self.notebook.select(self.user_prefs.active_tab)
+        except tk.TclError:
+            pass
 
     def _build_memory_watch_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=6)
+        self.memory_tab = tab
         self.notebook.add(tab, text="Live Memory Watch")
 
         bar = ttk.Frame(tab)
@@ -472,6 +520,152 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
             get_live_units=self._get_ide_live_units,
         )
         self.notebook.add(self.script_ide, text="Python Scripting & Macros")
+
+    # ------------------------------------------------------------------
+    # Preferences, Hotkeys & Recent Movies
+    # ------------------------------------------------------------------
+
+    def _open_preferences_dialog(self) -> None:
+        self._capture_ui_into_preferences()
+        dlg = PreferencesDialog(self.root, self.user_prefs)
+        if dlg.result is None:
+            return
+        self.user_prefs = dlg.result
+        self.var_auto_resync.set(self.user_prefs.auto_resync)
+        self.var_mem_autorefresh.set(self.user_prefs.mem_autorefresh)
+        self.var_mem_player_only.set(self.user_prefs.mem_player_only)
+        self.var_hud_overlay.set(self.user_prefs.hud_waypoint_overlay)
+        self._rebuild_recent_movies_menu()
+        try:
+            save_user_preferences(
+                self.user_prefs,
+                self._preferences_path,
+                steam_rw_dir=self.launcher_config.steam_rw_dir,
+            )
+            hk_path = write_hotkeys_properties(
+                self.user_prefs,
+                steam_rw_dir=self.launcher_config.steam_rw_dir,
+            )
+            self._sync_preferences_to_live_agent(push_hotkeys=True, hotkeys_file=str(hk_path))
+            self._set_local_toast(
+                f"Saved preferences & hotkeys ({self.user_prefs.hotkey_preset} -> {hk_path.name})."
+            )
+        except Exception as exc:
+            self._set_local_toast(f"Preferences save warning: {exc}")
+
+    def _is_window_maximized(self) -> bool:
+        try:
+            if str(self.root.state()).lower() == "zoomed":
+                return True
+        except tk.TclError:
+            pass
+        try:
+            return bool(self.root.attributes("-zoomed"))
+        except tk.TclError:
+            return False
+
+    def _apply_window_maximized(self, maximized: bool) -> None:
+        if not maximized:
+            return
+        try:
+            self.root.state("zoomed")
+            return
+        except tk.TclError:
+            pass
+        try:
+            self.root.attributes("-zoomed", True)
+        except tk.TclError:
+            pass
+
+    def _capture_ui_into_preferences(self) -> None:
+        try:
+            if self.root.winfo_exists():
+                is_max = self._is_window_maximized()
+                self.user_prefs.window_maximized = is_max
+                if not is_max:
+                    self.user_prefs.window_geometry = str(self.root.geometry())
+                self.user_prefs.active_tab = int(self.notebook.index("current"))
+        except (tk.TclError, ValueError):
+            pass
+        self.user_prefs.auto_resync = bool(self.var_auto_resync.get())
+        self.user_prefs.mem_autorefresh = bool(self.var_mem_autorefresh.get())
+        self.user_prefs.mem_player_only = bool(self.var_mem_player_only.get())
+        if hasattr(self, "var_mm_hide_trees"):
+            self.user_prefs.minimap_hide_trees = bool(self.var_mm_hide_trees.get())
+        self.user_prefs.hud_waypoint_overlay = bool(self.var_hud_overlay.get())
+
+    def _save_current_preferences(self) -> None:
+        if not self._save_prefs_on_close:
+            return
+        self._capture_ui_into_preferences()
+        try:
+            save_user_preferences(
+                self.user_prefs,
+                self._preferences_path,
+                steam_rw_dir=self.launcher_config.steam_rw_dir,
+            )
+        except Exception:
+            pass
+
+    def _record_recent_movie(self, path: str | Path) -> None:
+        self.user_prefs.add_recent_movie(path)
+        self._rebuild_recent_movies_menu()
+        self._save_current_preferences()
+
+    def _make_recent_movie_cmd(self, target: str) -> Callable[[], None]:
+        return lambda: self._load_movie_from_path(target)
+
+    def _rebuild_recent_movies_menu(self) -> None:
+        if not hasattr(self, "recent_menu"):
+            return
+        self.recent_menu.delete(0, "end")
+        if not self.user_prefs.recent_movies:
+            self.recent_menu.add_command(label="(No recent .rwtas files)", state="disabled")
+            return
+        for movie_path in self.user_prefs.recent_movies:
+            p = Path(movie_path)
+            label = f"{p.name}  ({p.parent.name})" if p.parent.name else p.name
+            self.recent_menu.add_command(
+                label=label,
+                command=self._make_recent_movie_cmd(movie_path),
+            )
+
+    def _on_hud_overlay_toggled(self) -> None:
+        enabled = bool(self.var_hud_overlay.get())
+        self.user_prefs.hud_waypoint_overlay = enabled
+        self._save_current_preferences()
+        if self.client is not None and self.client.connected:
+            self._rpc_async(
+                "overlay.setConfig",
+                {
+                    "waypointOverlay": enabled,
+                    "lookaheadTicks": int(self.user_prefs.hud_overlay_lookahead_ticks),
+                },
+            )
+
+    def _sync_preferences_to_live_agent(self, *, push_hotkeys: bool = False, hotkeys_file: str | None = None) -> None:
+        cli = self.client
+        if cli is None or not cli.connected or self.latest_state.get("multiplayerLocked"):
+            return
+        prefs = self.user_prefs.normalized()
+
+        def worker() -> None:
+            try:
+                cli.set_overlay_config(
+                    waypoint_overlay=prefs.hud_waypoint_overlay,
+                    lookahead_ticks=prefs.hud_overlay_lookahead_ticks,
+                )
+                if push_hotkeys:
+                    cli.set_hotkeys(
+                        preset=prefs.hotkey_preset,
+                        bindings=prefs.hotkeys,
+                        save=bool(hotkeys_file),
+                        file=hotkeys_file,
+                    )
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # ------------------------------------------------------------------
     # One-Click Rusted Warfare Launcher & Auto-Connect
@@ -604,9 +798,22 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _promote_online_movie_to_offline(self) -> bool:
+        """Promotes the last-loaded online movie into `offline_movie` on disconnect for seamless editing."""
+        if not self.movie_commands and not self.movie_header:
+            return False
+        hdr = copy.deepcopy(self.movie_header) if isinstance(self.movie_header, dict) else {}
+        self.offline_movie = RwtasMovie(
+            header=hdr,
+            commands=copy.deepcopy(self.movie_commands),
+            checkpoints=checkpoints_dict_to_list(self.movie_checkpoints),
+        )
+        return True
+
     def _disconnect(self) -> None:
         cli = self.client
         self.client = None
+        promoted = self._promote_online_movie_to_offline()
         if cli is not None:
             close_fn = getattr(cli, "close", None)
             if callable(close_fn):
@@ -614,6 +821,8 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         try:
             self.var_conn_status.set("DISCONNECTED")
             self.lbl_conn.configure(foreground="#bf616a")
+            if promoted:
+                self._set_local_toast("Disconnected — active timeline preserved for offline editing.")
         except tk.TclError:
             pass
 
@@ -677,9 +886,12 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
                 and self.client is not None
                 and self.client.connected
                 and self.latest_state.get("inMatch")
-                and self.notebook.index("current") == 1
             ):
-                self._refresh_memory_now()
+                cur_tab = self.notebook.select()
+                if cur_tab == str(self.minimap_tab):
+                    self._refresh_minimap_now()
+                elif cur_tab == str(self.memory_tab):
+                    self._refresh_memory_now()
         finally:
             if not self._closing:
                 try:
@@ -723,6 +935,7 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self._apply_state(st)
         if mv is not None:
             self._apply_movie(mv)
+        self._sync_preferences_to_live_agent(push_hotkeys=(self.user_prefs.hotkey_preset != "US"))
 
     def _handle_ui_connect_err(self, payload: Any) -> None:
         self.var_conn_status.set("DISCONNECTED")
@@ -731,8 +944,11 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
 
     def _handle_ui_disconnected(self, _payload: Any) -> None:
         self.client = None
+        promoted = self._promote_online_movie_to_offline()
         self.var_conn_status.set("DISCONNECTED")
         self.lbl_conn.configure(foreground="#bf616a")
+        if promoted:
+            self._set_local_toast("Disconnected — active timeline preserved for offline editing.")
 
     def _handle_ui_notif(self, payload: Any) -> None:
         method, params = payload
@@ -744,6 +960,7 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
         self.last_units = units
         self.last_teams = teams
         self._render_memory_tables()
+        self._redraw_minimap()
 
     def _handle_ui_rpc_ok(self, payload: Any) -> None:
         method, res = payload
@@ -875,8 +1092,18 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
     def _handle_ui_undo_applied(self, payload: Any) -> None:
         action, label, res = payload
         gz_inv = int(res.get("greenzoneInvalidated", 0)) if isinstance(res, dict) else 0
-        self._set_local_toast(f"{action}: {label} (-{gz_inv} GZ)")
+        seed_note = ""
+        if isinstance(res, dict) and res.get("headerChanged"):
+            seed_note = f", seed={res.get('initialSeed')}"
+        self._set_local_toast(f"{action}: {label} (-{gz_inv} GZ{seed_note})")
         self._update_undo_redo_buttons()
+        self._rebuild_recent_movies_menu()
+        try:
+            tab_count = len(self.notebook.tabs())
+            if 0 <= self.user_prefs.active_tab < tab_count:
+                self.notebook.select(self.user_prefs.active_tab)
+        except tk.TclError:
+            pass
 
     def _update_alert_banner(self, st: dict[str, Any]) -> None:
         mp_locked = bool(st.get("multiplayerLocked", False))
@@ -974,6 +1201,12 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
 
         self._redraw_timelines()
 
+        ovly = st.get("overlay")
+        if isinstance(ovly, dict) and "waypointOverlay" in ovly:
+            remote_ovly = bool(ovly.get("waypointOverlay"))
+            if bool(self.var_hud_overlay.get()) != remote_ovly:
+                self.var_hud_overlay.set(remote_ovly)
+
         if in_match and map_name and map_name != self._last_branch_map:
             self._last_branch_map = map_name
             self._refresh_branches()
@@ -988,8 +1221,10 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
             return
         self.movie_header = mv.get("header")
         self.movie_commands = list(mv.get("commands") or [])
+        self.movie_checkpoints = checkpoints_list_to_dict(mv.get("checkpoints"))
         self._last_movie_cmd_count = len(self.movie_commands)
         self._refresh_command_table()
+        self._redraw_minimap()
 
     # ------------------------------------------------------------------
     # Transport & Memory Watch Handlers
@@ -1070,6 +1305,7 @@ class TaStudioApp(TimelineMixin, BranchesMixin, OptimizerMixin, LintMixin):
     def close(self) -> None:
         if self._closing:
             return
+        self._save_current_preferences()
         self._closing = True
         self._launch_poll_cancel.set()
         self._opt_cancel_event.set()

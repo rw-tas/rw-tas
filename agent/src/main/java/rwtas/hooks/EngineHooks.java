@@ -326,6 +326,17 @@ public final class EngineHooks {
     }
 
     /**
+     * Invoked at the end of {@code SettingsEngine.loadFromFileSystem()} so silent background
+     * workers stay windowed at {@code 320x240} even when the user plays RW fullscreen.
+     */
+    public static void onSettingsLoaded(Object settingsEngine) {
+        TasRuntime rt = TasRuntime.get();
+        if (rt.getConfig().isEnabled() && rt.getConfig().isForceWindowed()) {
+            EngineBridge.forceWindowedOnSettings(settingsEngine);
+        }
+    }
+
+    /**
      * Canonicalizes render-frame-gated cosmetic projectile particle timers during {@code GameSaver}
      * serialization when TAS mode is active, so camera movement and multi-tick frames (10x/turbo)
      * never perturb deterministic state hashes or savestate parity.

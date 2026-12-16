@@ -750,6 +750,11 @@ class TasScriptIdeFrame(ttk.Frame):
     def set_apply_best_enabled(self, enabled: bool) -> None:
         self.btn_apply_best.configure(state="normal" if enabled else "disabled")
 
+    def insert_text_at_cursor(self, text: str) -> None:
+        """Inserts text (e.g. world coordinates from Tactical Minimap) at the editor cursor."""
+        self.editor.insert(tk.INSERT, text)
+        self._schedule_refresh()
+
     def refresh_live_units(self) -> None:
         try:
             self._cached_live_units = list(self._get_live_units() or [])

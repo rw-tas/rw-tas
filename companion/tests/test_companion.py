@@ -37,31 +37,41 @@ from companion.scripting import TasScriptContext, run_script_source
 
 
 @contextlib.contextmanager
-def _open_tastudio_app() -> Iterator[TaStudioApp]:
+def _open_tastudio_app(
+    *,
+    preferences_path: Path | None = None,
+    save_prefs_on_close: bool = False,
+) -> Iterator[TaStudioApp]:
     """Create and cleanly tear down a headless TaStudioApp for unit tests."""
     from companion.tastudio_app import TaStudioApp
 
     gc.collect()
     app: TaStudioApp | None = None
     last_err: Exception | None = None
-    for attempt in range(2):
+    with tempfile.TemporaryDirectory() as tmp_pref_dir:
+        pref_file = preferences_path if preferences_path is not None else (Path(tmp_pref_dir) / "prefs.json")
+        for attempt in range(2):
+            try:
+                app = TaStudioApp(
+                    auto_connect=False,
+                    preferences_path=pref_file,
+                    save_prefs_on_close=save_prefs_on_close,
+                )
+                break
+            except tk.TclError as exc:
+                last_err = exc
+                gc.collect()
+                if attempt == 0:
+                    time.sleep(0.1)
+        if app is None:
+            assert last_err is not None
+            raise last_err
         try:
-            app = TaStudioApp(auto_connect=False)
-            break
-        except tk.TclError as exc:
-            last_err = exc
+            yield app
+        finally:
+            app.close()
+            app = None
             gc.collect()
-            if attempt == 0:
-                time.sleep(0.1)
-    if app is None:
-        assert last_err is not None
-        raise last_err
-    try:
-        yield app
-    finally:
-        app.close()
-        app = None
-        gc.collect()
 
 
 class _MockWsServer:
@@ -1330,8 +1340,10 @@ def score(m):
             (rw_dir / "game-lib.jar").write_bytes(b"PK")
             (rw_dir / "jvm64" / "bin").mkdir(parents=True)
             (rw_dir / "jvm64" / "bin" / "java.exe").write_bytes(b"MZ")
+            (rw_dir / "jvm64" / "bin" / "java").write_bytes(b"#!/bin/sh\n")
             (rw_dir / "jvm" / "bin").mkdir(parents=True)
             (rw_dir / "jvm" / "bin" / "java.exe").write_bytes(b"MZ")
+            (rw_dir / "jvm" / "bin" / "java").write_bytes(b"#!/bin/sh\n")
 
             (steam_root / "steamapps").mkdir(parents=True)
             escaped_lib2 = str(lib2).replace("\\", "\\\\")
@@ -1446,6 +1458,502 @@ def score(m):
                 os.environ.pop("TCL_LIBRARY", None)
             else:
                 os.environ["TCL_LIBRARY"] = prev_tcl
+
+    def test_v11_preferences_hotkeys_and_steam_guard(self) -> None:
+        from companion.preferences import (
+            UserPreferences,
+            load_user_preferences,
+            save_user_preferences,
+            write_hotkeys_properties,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pref_path = root / "rwtas-preferences.json"
+            hk_path = root / "rwtas-hotkeys.properties"
+            fake_rw = root / "Rusted Warfare"
+            (fake_rw / "libs").mkdir(parents=True)
+            (fake_rw / "game-lib.jar").write_bytes(b"PK")
+
+            prefs = UserPreferences(
+                window_geometry="1320x820+40+40",
+                hotkey_preset="QWERTZ",
+                hotkeys={"pause": "P", "overlay_toggle": "F12"},
+                hud_waypoint_overlay=True,
+                hud_overlay_lookahead_ticks=240,
+            )
+            prefs.add_recent_movie(str(root / "runs" / "a.rwtas"))
+            prefs.add_recent_movie(str(root / "runs" / "b.rwtas"))
+            prefs.add_recent_movie(str(root / "runs" / "a.rwtas"))
+            self.assertEqual(
+                prefs.recent_movies,
+                [str((root / "runs" / "a.rwtas").resolve()), str((root / "runs" / "b.rwtas").resolve())],
+            )
+
+            save_user_preferences(prefs, pref_path)
+            loaded = load_user_preferences(pref_path)
+            self.assertEqual(loaded.hotkey_preset, "QWERTZ")
+            self.assertEqual(loaded.hotkeys.get("overlay_toggle"), "F12")
+            self.assertTrue(loaded.hud_waypoint_overlay)
+            self.assertEqual(loaded.hud_overlay_lookahead_ticks, 240)
+            self.assertEqual(loaded.recent_movies, prefs.recent_movies)
+
+            write_hotkeys_properties(loaded, hk_path)
+            props_text = hk_path.read_text(encoding="utf-8")
+            self.assertIn("preset=QWERTZ", props_text)
+            self.assertIn("overlay_toggle=F12", props_text)
+
+            with self.assertRaises(ValueError):
+                save_user_preferences(prefs, fake_rw / "rwtas-preferences.json", steam_rw_dir=str(fake_rw))
+            with self.assertRaises(ValueError):
+                write_hotkeys_properties(prefs, fake_rw / "rwtas-hotkeys.properties", steam_rw_dir=str(fake_rw))
+
+    def test_v11_cross_seed_undo_disconnect_continuity_and_all_maps_branches(self) -> None:
+        from companion.rwtas_format import checkpoints_dict_to_list, checkpoints_list_to_dict
+        from companion.undo_history import TimelineUndoStack
+
+        # 1. TimelineUndoStack preserves & restores header seed/difficulty + checkpoints
+        stack = TimelineUndoStack()
+        cmds_a: list[dict[str, Any]] = [
+            {"record": "cmd", "tick": 10, "team": 0, "units": [1], "wp": {"type": "move", "x": 10.0, "y": 20.0}}
+        ]
+        cmds_b: list[dict[str, Any]] = [
+            {"record": "cmd", "tick": 20, "team": 0, "units": [1], "wp": {"type": "move", "x": 30.0, "y": 40.0}}
+        ]
+        hdr_a: dict[str, Any] = {"initialSeed": 111, "aiDifficulty": 0}
+        hdr_b: dict[str, Any] = {"initialSeed": 222, "aiDifficulty": 2}
+        cps_a_list: list[dict[str, Any]] = [{"record": "checkpoint", "tick": 60, "combinedSha256": "aaaa"}]
+        cps_a_dict: dict[str, str] = {"60": "aaaa"}
+        cps_b_dict: dict[str, str] = {"60": "bbbb"}
+
+        self.assertEqual(checkpoints_list_to_dict(cps_a_list), cps_a_dict)
+        self.assertEqual(checkpoints_dict_to_list(cps_a_dict), cps_a_list)
+
+        stack.push("Load Branch B", cmds_a, before_header=hdr_a, before_checkpoints=cps_a_dict)
+        undone = stack.undo(cmds_b, current_header=hdr_b, current_checkpoints=cps_b_dict)
+        self.assertIsNotNone(undone)
+        assert undone is not None
+        self.assertEqual(undone.commands, cmds_a)
+        self.assertEqual(undone.header, hdr_a)
+        self.assertEqual(undone.checkpoints, cps_a_dict)
+
+        redone = stack.redo(cmds_a, current_header=hdr_a, current_checkpoints=cps_a_dict)
+        self.assertIsNotNone(redone)
+        assert redone is not None
+        self.assertEqual(redone.commands, cmds_b)
+        self.assertEqual(redone.header, hdr_b)
+        self.assertEqual(redone.checkpoints, cps_b_dict)
+
+        # 2. Online -> Disconnect -> Offline promotion preserves commands, header, and checkpoints
+        with _open_tastudio_app() as app:
+            app.latest_state = {"inMatch": True, "mapName": "maps/missions/m1_mission.tmx", "seed": 12345}
+            app.movie_header = {
+                "record": "header",
+                "format": "rwtas-v1",
+                "mapName": "maps/missions/m1_mission.tmx",
+                "initialSeed": 12345,
+                "aiDifficulty": 1,
+            }
+            app.movie_commands = list(cmds_a)
+            app.movie_checkpoints = dict(cps_a_dict)
+            app._promote_online_movie_to_offline()
+            self.assertIsNotNone(app.offline_movie)
+            assert app.offline_movie is not None
+            self.assertEqual(app.offline_movie.commands, cmds_a)
+            self.assertEqual(app.offline_movie.header.get("initialSeed"), 12345)
+            self.assertEqual(app.offline_movie.checkpoints, cps_a_list)
+
+            # 3. Named Branches visible across all maps even when no map is active
+            with tempfile.TemporaryDirectory() as tmp:
+                bm = BranchManager(Path(tmp) / "branches")
+                bm.save_branch(
+                    "fast_opening",
+                    "maps/missions/m1_mission.tmx",
+                    RwtasMovie(header={"record": "header", "mapName": "maps/missions/m1_mission.tmx"}, commands=cmds_a),
+                    tick=10,
+                )
+                bm.save_branch(
+                    "island_rush",
+                    "maps/missions/m2_mission.tmx",
+                    RwtasMovie(header={"record": "header", "mapName": "maps/missions/m2_mission.tmx"}, commands=cmds_b),
+                    tick=20,
+                )
+                self.assertEqual(len(bm.list_maps()), 2)
+                self.assertEqual(len(bm.list_all_branches()), 2)
+                app.branch_manager = bm
+                app.latest_state = {}
+                app.offline_movie = None
+                app.movie_header = {}
+                app._refresh_branches()
+                self.assertEqual(app.var_branch_map_filter.get(), "(All Maps)")
+                self.assertEqual(len(app.branch_tree.get_children()), 2)
+
+    def test_v12_minimap_drag_and_script_ide_insert(self) -> None:
+        from companion.ui.minimap_mixin import extract_command_xy, update_command_xy
+
+        cmd_wp: dict[str, Any] = {
+            "record": "cmd",
+            "tick": 15,
+            "team": 0,
+            "units": [86],
+            "wp": {"type": "move", "x": 120.0, "y": 240.0},
+        }
+        cmd_rally: dict[str, Any] = {"record": "cmd", "tick": 25, "team": 0, "units": [10], "rallyX": 300.0, "rallyY": 400.0}
+        cmd_noxy: dict[str, Any] = {"record": "cmd", "tick": 30, "team": 0, "units": [10], "actionId": "buy_tank"}
+
+        self.assertEqual(extract_command_xy(cmd_wp), ("wp", 120.0, 240.0))
+        self.assertEqual(extract_command_xy(cmd_rally), ("rally", 300.0, 400.0))
+        self.assertIsNone(extract_command_xy(cmd_noxy))
+
+        moved = update_command_xy(cmd_wp, 512.34, 678.91)
+        self.assertEqual(moved["wp"]["x"], 512.3)
+        self.assertEqual(moved["wp"]["y"], 678.9)
+        self.assertEqual(cmd_wp["wp"]["x"], 120.0)
+
+        with _open_tastudio_app() as app:
+            app.offline_movie = RwtasMovie(
+                header={"record": "header", "mapName": "maps/test.tmx"},
+                commands=[cmd_wp],
+            )
+            app.movie_commands = list(app.offline_movie.commands)
+            app.last_map_data = {"worldWidth": 1000.0, "worldHeight": 1000.0, "gridW": 2, "gridH": 2, "terrain": "..~#"}
+            app._redraw_minimap()
+            app._commit_minimap_waypoint_drag(0, 400.0, 500.0)
+            self.assertEqual(app.movie_commands[0]["wp"]["x"], 400.0)
+            self.assertEqual(app.movie_commands[0]["wp"]["y"], 500.0)
+            self.assertEqual(app.undo_stack.undo_count, 1)
+
+            # Script IDE cursor insertion helper
+            app.script_ide.set_source("ctx.move(10, [86], )")
+            app.script_ide.editor.mark_set("insert", "1.19")
+            app.script_ide.insert_text_at_cursor("400.0, 500.0")
+            self.assertEqual(app.script_ide.get_source(), "ctx.move(10, [86], 400.0, 500.0)")
+
+    def test_v12_multi_command_and_parallel_optimizer(self) -> None:
+        from companion.optimizer import (
+            IntRange,
+            make_multi_command_perturbation_builder,
+            obj_combat_advantage,
+            parse_command_indices,
+        )
+        from companion.parallel_optimizer import ParallelTasOptimizer
+
+        self.assertEqual(parse_command_indices("0, 2-4, 2", 5), [0, 2, 3, 4])
+        base_cmds: list[dict[str, Any]] = [
+            {"record": "cmd", "tick": 10, "team": 0, "units": [1], "wp": {"type": "move", "x": 100.0, "y": 100.0}},
+            {"record": "cmd", "tick": 20, "team": 0, "units": [2], "actionId": "buy_tank"},
+        ]
+        space, builder = make_multi_command_perturbation_builder(
+            [0, 1], dt_range=2, dt_step=1, dxy_range=20.0, dxy_step=10.0, base_commands=base_cmds
+        )
+        names = [d.name for d in space]
+        self.assertEqual(names, ["c0_dt", "c0_dx", "c0_dy", "c1_dt"])
+        built = builder({"c0_dt": 2, "c0_dx": 10.0, "c0_dy": -10.0, "c1_dt": -1}, base_cmds)
+        self.assertEqual(built[0]["tick"], 12)
+        self.assertEqual(built[0]["wp"]["x"], 110.0)
+        self.assertEqual(built[0]["wp"]["y"], 90.0)
+        self.assertEqual(built[1]["tick"], 19)
+
+        class FakeWorkerClient:
+            connected = True
+
+            def __init__(self) -> None:
+                self.tick = 0
+                self.cmds: list[dict[str, Any]] = []
+
+            def set_movie_mode(self, _m: str) -> dict[str, Any]:
+                return {"ok": True}
+
+            def cancel_seek(self) -> dict[str, Any]:
+                return {"ok": True}
+
+            def dismiss_modal(self) -> dict[str, Any]:
+                return {"ok": True}
+
+            def seek_to_tick(
+                self,
+                tick: int,
+                force_reload: bool = False,
+                reload_before_tick: int | None = None,
+                stop_on_outcome: bool = False,
+            ) -> dict[str, Any]:
+                _ = (force_reload, reload_before_tick, stop_on_outcome)
+                self.tick = tick
+                return {"ok": True, "reachedImmediately": True}
+
+            def capture_greenzone(self) -> dict[str, Any]:
+                return {"ok": True, "tick": self.tick}
+
+            def replace_all_commands(
+                self,
+                cmds: list[dict[str, Any]],
+                increment_rerecord: bool = False,
+                auto_resync: bool = False,
+            ) -> dict[str, Any]:
+                _ = (increment_rerecord, auto_resync)
+                self.cmds = list(cmds)
+                return {"ok": True}
+
+            def get_state(self) -> dict[str, Any]:
+                return {
+                    "inMatch": True,
+                    "tick": self.tick,
+                    "igtMs": self.tick * 16,
+                    "victory": False,
+                    "defeat": False,
+                    "playerTeamId": 0,
+                    "seeking": {"active": False, "targetTick": self.tick},
+                }
+
+            def get_units(
+                self,
+                team: int | None = None,
+                selected_only: bool = False,
+                limit: int = 500,
+            ) -> dict[str, Any]:
+                _ = (team, selected_only, limit)
+                t0 = int(self.cmds[0]["tick"]) if self.cmds else 10
+                enemy_hp = abs(t0 - 12) * 20.0
+                return {
+                    "units": [
+                        {"id": 1, "team": 0, "hp": 100.0, "maxHp": 100.0, "x": 10.0, "y": 10.0},
+                        {"id": 2, "team": 1, "hp": enemy_hp, "maxHp": 100.0, "x": 50.0, "y": 50.0},
+                    ]
+                }
+
+            def get_teams(self) -> dict[str, Any]:
+                return {"teams": [{"id": 0, "credits": 500.0}]}
+
+        workers = [FakeWorkerClient(), FakeWorkerClient()]
+        popt = ParallelTasOptimizer(
+            clients=workers,
+            base_commands=base_cmds,
+            baseline_tick=0,
+            eval_tick=60,
+            player_team=0,
+        )
+        for strat in ("grid", "random", "coordinate_descent", "evolutionary"):
+            res = popt.run_search(
+                strategy=strat,
+                param_space=[IntRange("dt", -2, 3, step=1)],
+                builder=lambda p, b: [
+                    {**b[0], "tick": max(0, int(b[0]["tick"]) + int(p["dt"]))},
+                    b[1],
+                ],
+                objective=obj_combat_advantage(),
+                max_trials=8,
+                population_size=4,
+                seed=7,
+            )
+            self.assertIsNotNone(res.best)
+            assert res.best is not None
+            self.assertEqual(res.best.params["dt"], 2, f"Failed for strategy={strat}: {res.best}")
+
+    def test_v12_desync_bisector_and_linux_launcher(self) -> None:
+        from companion.desync_bisector import (
+            bisect_checkpoints,
+            bisect_cross_clients,
+            bisect_first_divergence,
+            bisect_savestate,
+            diff_plain_text_dumps,
+            diff_sidecar_maps,
+        )
+        from companion.launcher import (
+            LauncherConfig,
+            build_launch_command,
+            build_launch_env,
+            parse_steam_library_folders_vdf,
+            resolve_rw_java_executable,
+        )
+
+        # 1. Pure binary search exact convergence
+        bad, ok, probes = bisect_first_divergence(0, 1000, lambda t: t < 373)
+        self.assertEqual(bad, 373)
+        self.assertEqual(ok, 372)
+        self.assertLessEqual(probes, 13)
+        self.assertEqual(bisect_first_divergence(0, 1000, lambda _t: True), (None, 1000, 1))
+        self.assertEqual(bisect_first_divergence(0, 1000, lambda _t: False), (0, None, 2))
+
+        # 2. Sidecar & plain-text dump diff helpers
+        sc_diffs = diff_sidecar_maps(
+            {"tick": 373, "tasRngState": "aaa", "teams": [{"teamId": 0, "summary": "Team{credits=100}"}]},
+            {"tick": 373, "tasRngState": "bbb", "teams": [{"teamId": 0, "summary": "Team{credits=105}"}]},
+        )
+        self.assertTrue(any("tasRngState" in d for d in sc_diffs))
+        self.assertTrue(any("team[0]" in d for d in sc_diffs))
+        dump_diffs = diff_plain_text_dumps("hp=100\nx=10\n", "hp=95\nx=10\n")
+        self.assertTrue(any("-hp=100" in line for line in dump_diffs))
+        self.assertTrue(any("+hp=95" in line for line in dump_diffs))
+
+        # 3. Mock client bisection for savestate, cross, and checkpoints modes
+        class FakeBisectClient:
+            def __init__(self, diverge_from_tick: int | None, only_after_reload_at: int | None = None) -> None:
+                self.tick = 0
+                self.reloaded_from: int | None = None
+                self.diverge_from_tick = diverge_from_tick
+                self.only_after_reload_at = only_after_reload_at
+
+            def capture_greenzone(self) -> dict[str, Any]:
+                return {"ok": True, "tick": self.tick}
+
+            def seek_to_tick(self, tick: int, **kw: Any) -> dict[str, Any]:
+                self.tick = tick
+                if kw.get("force_reload"):
+                    self.reloaded_from = kw.get("reload_before_tick")
+                return {"ok": True}
+
+            def get_state(self) -> dict[str, Any]:
+                return {"inMatch": True, "tick": self.tick, "paused": True, "seeking": {"active": False}}
+
+            def capture_hash(self, *, include_dump: bool = False, include_sidecar: bool = False) -> dict[str, Any]:
+                bad_now = self.diverge_from_tick is not None and self.tick >= self.diverge_from_tick
+                if self.only_after_reload_at is not None:
+                    bad_now = bad_now and self.reloaded_from == self.only_after_reload_at
+                tag = f"desync_{self.tick}" if bad_now else f"clean_{self.tick}"
+                out: dict[str, Any] = {
+                    "tick": self.tick,
+                    "combinedSha256": tag,
+                    "saveSha256": tag,
+                    "rngState": "bad" if bad_now else "good",
+                    "rngCalls": self.tick,
+                }
+                if include_dump:
+                    out["plainTextDump"] = f"tick={self.tick}\nval={'BAD' if bad_now else 'OK'}\n"
+                if include_sidecar:
+                    out["sidecar"] = {"tick": self.tick, "tasRngState": "bad" if bad_now else "good", "teams": []}
+                return out
+
+        ss_res = bisect_savestate(FakeBisectClient(diverge_from_tick=147, only_after_reload_at=100), 100, 200)
+        self.assertTrue(ss_res.diverged)
+        self.assertEqual(ss_res.first_desync_tick, 147)
+        self.assertEqual(ss_res.last_matching_tick, 146)
+        self.assertTrue(ss_res.sidecar_diffs)
+        self.assertTrue(ss_res.dump_diff_lines)
+        self.assertIn("First Desync: T147", ss_res.format_text_report())
+
+        cr_res = bisect_cross_clients(FakeBisectClient(None), FakeBisectClient(88), 0, 120)
+        self.assertTrue(cr_res.diverged)
+        self.assertEqual(cr_res.first_desync_tick, 88)
+
+        cp_res = bisect_checkpoints(FakeBisectClient(None), {60: "clean_60", 120: "wrong_120", 180: "wrong_180"})
+        self.assertTrue(cp_res.diverged)
+        self.assertEqual(cp_res.first_desync_tick, 120)
+        self.assertEqual(cp_res.last_matching_tick, 60)
+
+        # 4. Linux / Steam Deck Steam VDF parsing, Java resolution, and POSIX classpath
+        linux_vdf = (
+            '"libraryfolders"\n{\n'
+            '  "0" { "path" "/srv/steam/SteamLibrary" }\n'
+            '  "1" { "path" "/run/media/mmcblk0p1" }\n'
+            '}\n'
+        )
+        linux_roots = parse_steam_library_folders_vdf(linux_vdf)
+        self.assertEqual([p.as_posix() for p in linux_roots], ["/srv/steam/SteamLibrary", "/run/media/mmcblk0p1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            rw_linux = tp / "Rusted Warfare"
+            (rw_linux / "libs").mkdir(parents=True)
+            (rw_linux / "game-lib.jar").write_bytes(b"PK")
+            (rw_linux / "jre" / "bin").mkdir(parents=True)
+            (rw_linux / "jre" / "bin" / "java").write_bytes(b"\x7fELF")
+            bundle = tp / "bundle"
+            bundle.mkdir()
+            jar = bundle / "rw-tas-agent.jar"
+            jar.write_bytes(b"PK")
+
+            java_linux = resolve_rw_java_executable(rw_linux, "64", platform="linux")
+            self.assertEqual(java_linux, rw_linux / "jre" / "bin" / "java")
+
+            # Real Steam Linux RW ships bundled Java in `jvm-linux/bin/java` (takes priority)
+            (rw_linux / "jvm-linux" / "bin").mkdir(parents=True)
+            (rw_linux / "jvm-linux" / "bin" / "java").write_bytes(b"\x7fELF")
+            self.assertEqual(
+                resolve_rw_java_executable(rw_linux, "64", platform="linux"),
+                rw_linux / "jvm-linux" / "bin" / "java",
+            )
+
+            argv_linux, _ = build_launch_command(
+                LauncherConfig(steam_rw_dir=str(rw_linux), arch="64"),
+                base_dir=bundle,
+                platform="linux",
+            )
+            self.assertIn("-Djava.library.path=.:libs", argv_linux)
+            self.assertIn("game-lib.jar:libs/*", argv_linux)
+
+            # Linux env sets LD_LIBRARY_PATH so librocketConnector.so finds sibling libRocket*.so.1
+            self.assertIsNone(build_launch_env(rw_linux, platform="win32"))
+            linux_env = build_launch_env(rw_linux, platform="linux", base_env={"LD_LIBRARY_PATH": "/opt/extra"})
+            assert linux_env is not None
+            self.assertEqual(linux_env["LD_LIBRARY_PATH"], f".:libs:{rw_linux}:/opt/extra")
+
+    def test_user_feedback_fixes_window_max_minimap_filters_and_unit_targets(self) -> None:
+        from companion.preferences import UserPreferences, load_user_preferences, save_user_preferences
+        from companion.ui.minimap_mixin import extract_command_target_unit, extract_command_xy
+
+        # 1. Maximized window state & minimap_hide_trees persist cleanly without clobbering geometry
+        with tempfile.TemporaryDirectory() as tmp:
+            pref_path = Path(tmp) / "rwtas-preferences.json"
+            prefs = UserPreferences(window_geometry="1280x760+50+50", window_maximized=True, minimap_hide_trees=True)
+            save_user_preferences(prefs, pref_path)
+            loaded = load_user_preferences(pref_path)
+            self.assertTrue(loaded.window_maximized)
+            self.assertTrue(loaded.minimap_hide_trees)
+            self.assertEqual(loaded.window_geometry, "1280x760+50+50")
+
+            with _open_tastudio_app(preferences_path=pref_path, save_prefs_on_close=False) as app:
+                self.assertTrue(app.var_mm_hide_trees.get())
+                app.user_prefs.window_geometry = "1280x760+50+50"
+                # Simulate zoomed capture: geometry must not be clobbered when maximized
+                orig_is_max = app._is_window_maximized
+                app._is_window_maximized = lambda: True  # type: ignore[method-assign]
+                try:
+                    app._capture_ui_into_preferences()
+                finally:
+                    app._is_window_maximized = orig_is_max  # type: ignore[method-assign]
+                self.assertTrue(app.user_prefs.window_maximized)
+                self.assertEqual(app.user_prefs.window_geometry, "1280x760+50+50")
+
+                # 2. Unit-targeted commands never treat RW's dummy (2,2) as spatial XY
+                repair_cmd: dict[str, Any] = {
+                    "record": "cmd",
+                    "tick": 567,
+                    "team": 0,
+                    "units": [92],
+                    "wp": {"type": "repair", "x": 2.0, "y": 2.0, "targetUnit": 146},
+                }
+                self.assertIsNone(extract_command_xy(repair_cmd))
+                self.assertEqual(extract_command_target_unit(repair_cmd), 146)
+                kind, target, _ = summarize_command(repair_cmd)
+                self.assertEqual(kind, "repair")
+                self.assertEqual(target, "unit#146")
+
+                # 3. Minimap tree/neutral/player filters hide trees by default while keeping neutral units
+                tree_u = {"id": 1, "type": "tree", "team": -1, "isTree": True, "x": 100.0, "y": 100.0}
+                neutral_tank = {"id": 2, "type": "c_tank", "team": -1, "isTree": False, "x": 200.0, "y": 200.0}
+                enemy_u = {"id": 3, "type": "tank", "team": 1, "isTree": False, "x": 300.0, "y": 300.0}
+                player_u = {"id": 4, "type": "heavyTank", "team": 0, "isTree": False, "x": 400.0, "y": 400.0}
+                self.assertFalse(app._is_minimap_unit_visible(tree_u, 0))
+                self.assertTrue(app._is_minimap_unit_visible(neutral_tank, 0))
+                self.assertTrue(app._is_minimap_unit_visible(enemy_u, 0))
+                self.assertTrue(app._is_minimap_unit_visible(player_u, 0))
+
+                app.var_mm_show_neutral.set(False)
+                self.assertFalse(app._is_minimap_unit_visible(neutral_tank, 0))
+                app.var_mm_player_only.set(True)
+                self.assertFalse(app._is_minimap_unit_visible(enemy_u, 0))
+                self.assertTrue(app._is_minimap_unit_visible(player_u, 0))
+                app.var_mm_hide_trees.set(False)
+                app.var_mm_show_neutral.set(True)
+                app.var_mm_player_only.set(False)
+                self.assertTrue(app._is_minimap_unit_visible(tree_u, 0))
+
+                # Redrawing with an unspawned unit-targeted command adds zero bogus (2,2) hitboxes
+                app.movie_commands = [repair_cmd]
+                app.last_units = [player_u]
+                app.last_map_data = {"worldWidth": 1000.0, "worldHeight": 1000.0}
+                app._redraw_minimap()
+                self.assertEqual(app._mm_wp_hitboxes, [])
 
 
 if __name__ == "__main__":

@@ -45,10 +45,55 @@ class BranchManager:
     def _map_dir(self, map_name: str) -> Path:
         return self.root_dir / _sanitize_slug(map_name or "unknown_map", fallback="unknown_map")
 
+    def list_maps(self) -> list[str]:
+        """Returns sorted map names discovered across all persisted branch folders."""
+        if not self.root_dir.is_dir():
+            return []
+        names: list[str] = []
+        seen: set[str] = set()
+        for sub in sorted(self.root_dir.iterdir()):
+            if not sub.is_dir():
+                continue
+            meta_files = sorted(sub.glob("*.branch.json"))
+            if not meta_files:
+                continue
+            map_name = sub.name
+            for mf in meta_files:
+                try:
+                    raw = json.loads(mf.read_text(encoding="utf-8"))
+                    m = str(raw.get("map_name", "")).strip()
+                    if m:
+                        map_name = m
+                        break
+                except Exception:
+                    continue
+            if map_name not in seen:
+                seen.add(map_name)
+                names.append(map_name)
+        return names
+
+    def list_all_branches(self) -> list[BranchInfo]:
+        """Lists persisted branches across all maps (sorted newest first)."""
+        if not self.root_dir.is_dir():
+            return []
+        out: list[BranchInfo] = []
+        for sub in sorted(self.root_dir.iterdir()):
+            if not sub.is_dir():
+                continue
+            out.extend(self._read_branches_in_dir(sub, sub.name))
+        out.sort(key=lambda b: b.saved_utc, reverse=True)
+        return out
+
     def list_branches(self, map_name: str) -> list[BranchInfo]:
         mdir = self._map_dir(map_name)
         if not mdir.is_dir():
             return []
+        out = self._read_branches_in_dir(mdir, map_name)
+        out.sort(key=lambda b: b.saved_utc, reverse=True)
+        return out
+
+    @staticmethod
+    def _read_branches_in_dir(mdir: Path, fallback_map_name: str) -> list[BranchInfo]:
         out: list[BranchInfo] = []
         for meta_file in sorted(mdir.glob("*.branch.json")):
             try:
@@ -57,7 +102,7 @@ class BranchManager:
                     BranchInfo(
                         name=str(raw.get("name", meta_file.stem)),
                         slug=str(raw.get("slug", meta_file.name.replace(".branch.json", ""))),
-                        map_name=str(raw.get("map_name", map_name)),
+                        map_name=str(raw.get("map_name", fallback_map_name)),
                         tick=int(raw.get("tick", 0)),
                         igt_ms=int(raw.get("igt_ms", 0)),
                         total_ticks=int(raw.get("total_ticks", 0)),
@@ -71,7 +116,6 @@ class BranchManager:
                 )
             except Exception:
                 continue
-        out.sort(key=lambda b: b.saved_utc, reverse=True)
         return out
 
     def save_branch(

@@ -14,6 +14,8 @@ logs/
 *.rwreplay
 *.rwsave
 rwtas-launcher.json
+rwtas-preferences.json
+rwtas-hotkeys.properties
 runs/
 captures/
 

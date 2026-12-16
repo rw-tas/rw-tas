@@ -9,7 +9,7 @@ import os
 import socket
 import struct
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -410,6 +410,9 @@ class RwTasClient:
         increment_rerecord: bool = False,
         auto_resync: bool = False,
         earliest_edited_tick: int | None = None,
+        initial_seed: int | None = None,
+        ai_difficulty: int | None = None,
+        checkpoints: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "commands": commands,
@@ -418,6 +421,12 @@ class RwTasClient:
         }
         if earliest_edited_tick is not None:
             params["earliestEditedTick"] = int(earliest_edited_tick)
+        if initial_seed is not None:
+            params["initialSeed"] = int(initial_seed)
+        if ai_difficulty is not None:
+            params["aiDifficulty"] = int(ai_difficulty)
+        if checkpoints is not None:
+            params["checkpoints"] = {str(k): str(v) for k, v in checkpoints.items()}
         return self.call("movie.replaceAll", params)
 
     def clear_staged(self) -> dict[str, Any]:
@@ -491,17 +500,67 @@ class RwTasClient:
         team: int | None = None,
         selected_only: bool = False,
         limit: int = 500,
+        exclude_trees: bool = False,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"selectedOnly": bool(selected_only), "limit": int(limit)}
         if team is not None:
             params["team"] = int(team)
+        if exclude_trees:
+            params["excludeTrees"] = True
         return self.call("memory.units", params)
 
     def get_teams(self) -> dict[str, Any]:
         return self.call("memory.teams")
 
-    def capture_hash(self) -> dict[str, Any]:
-        return self.call("hash.capture")
+    def get_map(self, max_grid_dim: int | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if max_grid_dim is not None:
+            params["maxGridDim"] = int(max_grid_dim)
+        return self.call("memory.map", params)
+
+    def get_hotkeys(self) -> dict[str, Any]:
+        return self.call("hotkeys.get")
+
+    def set_hotkeys(
+        self,
+        *,
+        preset: str | None = None,
+        bindings: Mapping[str, str | int] | None = None,
+        save: bool = False,
+        file: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"save": bool(save)}
+        if preset:
+            params["preset"] = str(preset)
+        if bindings:
+            params["bindings"] = dict(bindings)
+        if file:
+            params["file"] = str(file)
+        return self.call("hotkeys.set", params)
+
+    def get_overlay_config(self) -> dict[str, Any]:
+        return self.call("overlay.getConfig")
+
+    def set_overlay_config(
+        self,
+        *,
+        waypoint_overlay: bool | None = None,
+        lookahead_ticks: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if waypoint_overlay is not None:
+            params["waypointOverlay"] = bool(waypoint_overlay)
+        if lookahead_ticks is not None:
+            params["lookaheadTicks"] = int(lookahead_ticks)
+        return self.call("overlay.setConfig", params)
+
+    def capture_hash(self, include_dump: bool = False, include_sidecar: bool = False) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if include_dump:
+            params["includeDump"] = True
+        if include_sidecar:
+            params["includeSidecar"] = True
+        return self.call("hash.capture", params)
 
     def export_replay(self, path: str | None = None, end_tick: int = 0) -> dict[str, Any]:
         params: dict[str, Any] = {}

@@ -8,10 +8,12 @@ and launcher preferences are written inside the RW-TAS directory, never inside S
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,17 @@ _COMMON_STEAM_ROOTS: tuple[Path, ...] = (
     Path(r"E:\Steam"),
     Path(r"E:\SteamLibrary"),
 )
+
+
+def _common_linux_steam_roots(home: Path | None = None) -> tuple[Path, ...]:
+    base = home if home is not None else Path.home()
+    return (
+        base / ".local" / "share" / "Steam",
+        base / ".steam" / "steam",
+        base / ".steam" / "debian-installation",
+        base / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+        Path("/run/media/mmcblk0p1"),
+    )
 
 _VDF_PATH_RE = re.compile(r'"(?:path|\d+)"\s+"([^"]+)"', re.IGNORECASE)
 
@@ -110,8 +123,8 @@ def _is_inside_dir(candidate: Path, parent: Path) -> bool:
 def parse_steam_library_folders_vdf(vdf_text: str) -> list[Path]:
     """Extracts Steam library root paths from Valve `libraryfolders.vdf` text.
 
-    Supports both modern Steam format (`"path" "D:\\\\SteamLibrary"`) and legacy
-    numbered format (`"1" "D:\\\\SteamLibrary"`).
+    Supports both modern Steam format (`"path" "D:\\\\SteamLibrary"` or `"/srv/steam/SteamLibrary"`)
+    and legacy numbered format (`"1" "D:\\\\SteamLibrary"`).
     """
     seen: set[str] = set()
     roots: list[Path] = []
@@ -119,7 +132,7 @@ def parse_steam_library_folders_vdf(vdf_text: str) -> list[Path]:
         raw = match.group(1).replace("\\\\", "\\").strip()
         if not raw or (":\\" not in raw and not raw.startswith("/")):
             continue
-        key = raw.lower().rstrip("\\/")
+        key = raw.rstrip("/") if raw.startswith("/") else raw.lower().rstrip("\\/")
         if key not in seen:
             seen.add(key)
             roots.append(Path(raw))
@@ -184,16 +197,22 @@ def detect_steam_rw_dirs(
     steam_root: Path | None = None,
     extra_roots: Sequence[Path] = (),
     include_defaults: bool = True,
+    *,
+    platform: str | None = None,
 ) -> list[Path]:
     """Auto-detects valid Steam Rusted Warfare install directories across all Steam libraries."""
+    plat = sys.platform if platform is None else platform
     seed_roots: list[Path] = []
     if steam_root is not None:
         seed_roots.append(Path(steam_root))
     if include_defaults:
-        reg_root = query_windows_steam_path()
-        if reg_root is not None:
-            seed_roots.append(reg_root)
-        seed_roots.extend(_COMMON_STEAM_ROOTS)
+        if plat == "win32":
+            reg_root = query_windows_steam_path()
+            if reg_root is not None:
+                seed_roots.append(reg_root)
+            seed_roots.extend(_COMMON_STEAM_ROOTS)
+        else:
+            seed_roots.extend(_common_linux_steam_roots())
     seed_roots.extend(Path(r) for r in extra_roots)
 
     found: list[Path] = []
@@ -201,10 +220,11 @@ def detect_steam_rw_dirs(
     for lib_root in _collect_library_roots(seed_roots):
         for candidate in (lib_root / "steamapps" / "common" / RW_APP_FOLDER_NAME, lib_root):
             if is_valid_rw_install_dir(candidate):
-                key = str(candidate.resolve()).lower()
+                resolved = candidate.resolve()
+                key = str(resolved).lower() if plat == "win32" else str(resolved)
                 if key not in seen:
                     seen.add(key)
-                    found.append(candidate.resolve())
+                    found.append(resolved)
     return found
 
 
@@ -212,12 +232,15 @@ def detect_steam_rw_dir(
     steam_root: Path | None = None,
     extra_roots: Sequence[Path] = (),
     include_defaults: bool = True,
+    *,
+    platform: str | None = None,
 ) -> Path | None:
     """Returns the first detected valid Steam Rusted Warfare install directory, or None."""
     dirs = detect_steam_rw_dirs(
         steam_root=steam_root,
         extra_roots=extra_roots,
         include_defaults=include_defaults,
+        platform=platform,
     )
     return dirs[0] if dirs else None
 
@@ -236,10 +259,69 @@ def find_agent_jar(base_dir: Path | None = None) -> Path | None:
     return None
 
 
-def resolve_rw_java_executable(steam_rw_dir: Path, arch: str) -> Path:
-    """Resolves RW's bundled 64-bit (`jvm64`) or 32-bit (`jvm`) Java executable."""
-    sub = "jvm" if str(arch).strip() == "32" else "jvm64"
-    return Path(steam_rw_dir) / sub / "bin" / "java.exe"
+def resolve_rw_java_executable(
+    steam_rw_dir: Path,
+    arch: str,
+    *,
+    platform: str | None = None,
+) -> Path:
+    """Resolves RW's bundled Java executable on Windows (`jvm64`/`jvm`) or Linux/Steam Deck (`jvm-linux`/`jre`/PATH)."""
+    plat = sys.platform if platform is None else platform
+    rw = Path(steam_rw_dir)
+    if plat == "win32":
+        sub = "jvm" if str(arch).strip() == "32" else "jvm64"
+        return rw / sub / "bin" / "java.exe"
+
+    candidates = (
+        (
+            rw / "jvm" / "bin" / "java",
+            rw / "jre32" / "bin" / "java",
+            rw / "jvm-linux" / "bin" / "java",
+            rw / "jre" / "bin" / "java",
+            rw / "jvm64" / "bin" / "java",
+        )
+        if str(arch).strip() == "32"
+        else (
+            rw / "jvm-linux" / "bin" / "java",
+            rw / "jre" / "bin" / "java",
+            rw / "jvm64" / "bin" / "java",
+            rw / "jre64" / "bin" / "java",
+            rw / "jvm" / "bin" / "java",
+        )
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    which_java = shutil.which("java")
+    if which_java:
+        return Path(which_java)
+    return candidates[0]
+
+
+def build_launch_env(
+    steam_rw_dir: Path,
+    *,
+    platform: str | None = None,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str] | None:
+    """Returns process environment overrides needed to launch RW cleanly on Linux/Steam Deck.
+
+    Linux RW's JNI libraries (`librocketConnector.so`, `libsteamworks4j64.so`) dynamically link
+    against sibling `.so` files in the RW install directory (`libRocketCore.so.1`, `libsteam_api64.so`),
+    which `rustedWarfareLinux.sh` resolves via `LD_LIBRARY_PATH=.`.
+    Returns `None` on Windows so `subprocess.Popen` inherits the parent environment unchanged.
+    """
+    plat = sys.platform if platform is None else platform
+    if plat == "win32":
+        return None
+    env = dict(os.environ if base_env is None else base_env)
+    rw_str = str(Path(steam_rw_dir))
+    prefix_parts = [".", "libs", rw_str]
+    existing = env.get("LD_LIBRARY_PATH", "").strip()
+    if existing:
+        prefix_parts.append(existing)
+    env["LD_LIBRARY_PATH"] = ":".join(prefix_parts)
+    return env
 
 
 def default_settings_path(base_dir: Path | None = None) -> Path:
@@ -283,8 +365,13 @@ def build_launch_command(
     *,
     agent_jar: Path | None = None,
     base_dir: Path | None = None,
+    extra_jvm_args: Sequence[str] = (),
+    log_filename: str = "rw-tas.log",
+    platform: str | None = None,
 ) -> tuple[list[str], Path]:
     """Constructs the exact zero-patch `-javaagent` command line and working directory for RW 1.15."""
+    plat = sys.platform if platform is None else platform
+    is_win = plat == "win32"
     cfg = config.normalized()
     rw_dir = Path(cfg.steam_rw_dir)
     if not is_valid_rw_install_dir(rw_dir):
@@ -299,12 +386,13 @@ def build_launch_command(
 
     jar = agent_jar.resolve() if agent_jar is not None else find_agent_jar(root)
     if jar is None or not jar.is_file():
+        build_hint = ".\\gradlew.bat :agent:shadowJar" if is_win else "./gradlew :agent:shadowJar"
         raise FileNotFoundError(
-            "rw-tas-agent.jar not found. Build it with '.\\gradlew.bat :agent:shadowJar' "
+            f"rw-tas-agent.jar not found. Build it with '{build_hint}' "
             "or run from an extracted RW-TAS release folder."
         )
 
-    java_exe = resolve_rw_java_executable(rw_dir, cfg.arch)
+    java_exe = resolve_rw_java_executable(rw_dir, cfg.arch, platform=plat)
     if not java_exe.is_file():
         raise FileNotFoundError(
             f"Bundled {cfg.arch}-bit RW Java executable not found at: {java_exe}"
@@ -312,7 +400,9 @@ def build_launch_command(
 
     logs_dir = root / "logs"
     runs_dir = root / "runs"
-    log_file = logs_dir / "rw-tas.log"
+    log_file = logs_dir / log_filename
+    cp_sep = ";" if is_win else ":"
+    lib_path = "." if is_win else ".:libs"
 
     argv: list[str] = [str(java_exe)]
     if cfg.arch == "32":
@@ -326,7 +416,7 @@ def build_launch_command(
     argv.extend(
         [
             "-Dfile.encoding=UTF-8",
-            "-Djava.library.path=.",
+            f"-Djava.library.path={lib_path}",
             f"-javaagent:{jar}",
             f"-Drwtas.logFile={log_file}",
             f"-Drwtas.runsDir={runs_dir}",
@@ -337,11 +427,17 @@ def build_launch_command(
         argv.append("-Drwtas.startPaused=true")
     if cfg.auto_dismiss_briefing:
         argv.append("-Drwtas.autoDismissBriefing=true")
+    hotkeys_file = root / "rwtas-hotkeys.properties"
+    if hotkeys_file.is_file():
+        argv.append(f"-Drwtas.hotkeysFile={hotkeys_file}")
+    for arg in extra_jvm_args:
+        if arg:
+            argv.append(str(arg))
 
     argv.extend(
         [
             "-cp",
-            "game-lib.jar;libs/*",
+            f"game-lib.jar{cp_sep}libs/*",
             "com.corrodinggames.rts.java.Main",
             "-width",
             str(cfg.width),
@@ -359,10 +455,18 @@ def launch_rusted_warfare(
     *,
     agent_jar: Path | None = None,
     base_dir: Path | None = None,
+    extra_jvm_args: Sequence[str] = (),
+    log_filename: str = "rw-tas.log",
 ) -> subprocess.Popen[bytes]:
     """Launches Steam Rusted Warfare with the RW-TAS JVM agent attached cleanly in memory."""
     root = (Path(base_dir) if base_dir is not None else resolve_base_dir()).resolve()
-    argv, rw_dir = build_launch_command(config, agent_jar=agent_jar, base_dir=root)
+    argv, rw_dir = build_launch_command(
+        config,
+        agent_jar=agent_jar,
+        base_dir=root,
+        extra_jvm_args=extra_jvm_args,
+        log_filename=log_filename,
+    )
     (root / "logs").mkdir(parents=True, exist_ok=True)
     (root / "runs").mkdir(parents=True, exist_ok=True)
 
@@ -373,5 +477,6 @@ def launch_rusted_warfare(
     return subprocess.Popen(
         argv,
         cwd=str(rw_dir),
+        env=build_launch_env(rw_dir),
         creationflags=creationflags,
     )

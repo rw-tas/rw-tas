@@ -11,16 +11,16 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Any
 
 from ..branches import BranchManager
+from ..launcher import LauncherConfig, is_valid_rw_install_dir
 from ..optimizer import (
-    FloatRange,
-    IntRange,
     OptimizationResult,
-    ParamSpec,
     TasOptimizer,
     TrialResult,
     make_builtin_objective,
-    make_command_perturbation_builder,
+    make_multi_command_perturbation_builder,
+    parse_command_indices,
 )
+from ..parallel_optimizer import ParallelTasOptimizer, ParallelWorkerPool
 from ..rwtas_client import RwTasClient
 from ..rwtas_format import RwtasMovie
 from ..script_ide import TasScriptIdeFrame
@@ -40,6 +40,7 @@ class OptimizerMixin:
     movie_header: dict[str, Any] | None
     offline_movie: RwtasMovie | None
     branch_manager: BranchManager
+    launcher_config: LauncherConfig
     script_ide: TasScriptIdeFrame
     cmd_tree: ttk.Treeview
     opt_tree: ttk.Treeview
@@ -49,6 +50,7 @@ class OptimizerMixin:
     _vcmd_int: tuple[str, str]
     _vcmd_ufloat: tuple[str, str]
     _vcmd_float: tuple[str, str]
+    _vcmd_cmd_ids: tuple[str, str]
     _opt_cancel_event: threading.Event
     _opt_running: bool
     _opt_last_result: OptimizationResult | None
@@ -66,6 +68,7 @@ class OptimizerMixin:
     var_opt_dxy_range: tk.StringVar
     var_opt_dxy_step: tk.StringVar
     var_opt_max_trials: tk.StringVar
+    var_opt_workers: tk.StringVar
     var_opt_seed: tk.StringVar
     var_opt_target_x: tk.StringVar
     var_opt_target_y: tk.StringVar
@@ -160,10 +163,10 @@ class OptimizerMixin:
 
         cfg1 = ttk.Frame(tab)
         cfg1.pack(fill="x", pady=(0, 4))
-        ttk.Label(cfg1, text="Cmd Idx:").pack(side="left")
-        ttk.Entry(cfg1, textvariable=self.var_opt_cmd_index, width=5, validate="key", validatecommand=self._vcmd_uint).pack(
-            side="left", padx=(2, 4)
-        )
+        ttk.Label(cfg1, text="Cmd Idx(s):").pack(side="left")
+        ttk.Entry(
+            cfg1, textvariable=self.var_opt_cmd_index, width=10, validate="key", validatecommand=self._vcmd_cmd_ids
+        ).pack(side="left", padx=(2, 4))
         ttk.Button(cfg1, text="Use Selected", command=self._use_selected_cmd_for_optimizer).pack(side="left", padx=(0, 8))
         ttk.Label(cfg1, text="Baseline T:").pack(side="left")
         ttk.Entry(
@@ -218,6 +221,14 @@ class OptimizerMixin:
         ttk.Label(cfg2, text="Max Trials:").pack(side="left")
         ttk.Entry(
             cfg2, textvariable=self.var_opt_max_trials, width=5, validate="key", validatecommand=self._vcmd_uint
+        ).pack(side="left", padx=(2, 6))
+        ttk.Label(cfg2, text="Workers:").pack(side="left")
+        ttk.Combobox(
+            cfg2,
+            textvariable=self.var_opt_workers,
+            values=("1", "2", "3", "4", "6", "8"),
+            state="readonly",
+            width=3,
         ).pack(side="left", padx=(2, 8))
         ttk.Label(cfg2, text="Max Ticks:").pack(side="left")
         ttk.Entry(
@@ -290,21 +301,34 @@ class OptimizerMixin:
     def _use_selected_cmd_for_optimizer(self) -> None:
         sel = self.cmd_tree.selection()
         if not sel:
-            self.var_toast.set("Select a command in the Timeline tab first.")
+            self.var_toast.set("Select one or more commands in the Timeline tab first (Ctrl/Shift-click).")
             return
-        try:
-            idx = int(sel[0])
-        except ValueError:
+        indices: list[int] = []
+        for item in sel:
+            try:
+                idx = int(item)
+                if 0 <= idx < len(self.movie_commands):
+                    indices.append(idx)
+            except ValueError:
+                continue
+        indices = sorted(set(indices))
+        if not indices:
             return
-        if 0 <= idx < len(self.movie_commands):
-            self.var_opt_cmd_index.set(str(idx))
-            cmd_tick = int(self.movie_commands[idx].get("tick", 0))
-            base_t = max(0, cmd_tick - 10)
-            self.var_opt_baseline_tick.set(str(base_t))
-            cur_eval = int(self.var_opt_eval_tick.get() or "0")
-            if cur_eval <= cmd_tick:
-                self.var_opt_eval_tick.set(str(cmd_tick + 120))
-            self.var_opt_status.set(f"Targeting cmd #{idx} @T{cmd_tick} (baseline T{base_t})")
+        self.var_opt_cmd_index.set(",".join(str(i) for i in indices))
+        cmd_ticks = [int(self.movie_commands[i].get("tick", 0)) for i in indices]
+        min_t = min(cmd_ticks)
+        max_t = max(cmd_ticks)
+        base_t = max(0, min_t - 10)
+        self.var_opt_baseline_tick.set(str(base_t))
+        cur_eval = int(self.var_opt_eval_tick.get() or "0")
+        if cur_eval <= max_t:
+            self.var_opt_eval_tick.set(str(max_t + 120))
+        note = ""
+        if len(indices) > 1 and self.var_opt_strategy.get().strip() == "grid":
+            self.var_opt_strategy.set("coordinate_descent")
+            note = " (switched grid -> coordinate_descent)"
+        label = f"cmd #{indices[0]} @T{min_t}" if len(indices) == 1 else f"{len(indices)} cmds [{self.var_opt_cmd_index.get()}] T{min_t}..T{max_t}"
+        self.var_opt_status.set(f"Targeting {label} (baseline T{base_t}){note}")
 
     def _on_opt_auto_cutoff_toggled(self) -> None:
         auto = bool(self.var_opt_auto_cutoff.get())
@@ -345,6 +369,50 @@ class OptimizerMixin:
         if children:
             self.opt_tree.see(children[-1])
 
+    def _parse_optimizer_form(self) -> dict[str, Any] | None:
+        try:
+            cmd_indices = parse_command_indices(self.var_opt_cmd_index.get(), len(self.movie_commands))
+            baseline_tick = max(0, int(self.var_opt_baseline_tick.get().strip()))
+            auto_cutoff = bool(self.var_opt_auto_cutoff.get())
+            eval_tick = 0 if auto_cutoff else int(self.var_opt_eval_tick.get().strip())
+            max_eval_ticks = max(1, int(self.var_opt_max_ticks.get().strip() or "30000"))
+            trial_timeout = max(1.0, float(self.var_opt_timeout.get().strip() or "45"))
+            dt_range = max(0, int(self.var_opt_dt_range.get().strip()))
+            dt_step = max(1, int(self.var_opt_dt_step.get().strip()))
+            dxy_range = max(0.0, float(self.var_opt_dxy_range.get().strip()))
+            dxy_step = max(1.0, float(self.var_opt_dxy_step.get().strip()))
+            max_trials = max(1, int(self.var_opt_max_trials.get().strip()))
+            workers = max(1, min(8, int(self.var_opt_workers.get().strip() or "1")))
+            seed = int(self.var_opt_seed.get().strip())
+            target_x = float(self.var_opt_target_x.get().strip() or "0")
+            target_y = float(self.var_opt_target_y.get().strip() or "0")
+        except ValueError as exc:
+            messagebox.showerror("Invalid Parameters", f"Check numeric inputs: {exc}", parent=self.root)
+            return None
+
+        if not auto_cutoff and eval_tick < baseline_tick:
+            messagebox.showerror(
+                "Invalid Ticks", "Eval T must be >= Baseline T (or enable Until Victory).", parent=self.root
+            )
+            return None
+        return {
+            "cmd_indices": cmd_indices,
+            "baseline_tick": baseline_tick,
+            "auto_cutoff": auto_cutoff,
+            "eval_tick": eval_tick,
+            "max_eval_ticks": max_eval_ticks,
+            "trial_timeout": trial_timeout,
+            "dt_range": dt_range,
+            "dt_step": dt_step,
+            "dxy_range": dxy_range,
+            "dxy_step": dxy_step,
+            "max_trials": max_trials,
+            "workers": workers,
+            "seed": seed,
+            "target_x": target_x,
+            "target_y": target_y,
+        }
+
     def _run_optimizer_search(self) -> None:
         if self._opt_running:
             self.var_toast.set("Optimizer is already running.")
@@ -360,114 +428,160 @@ class OptimizerMixin:
                 "Empty Timeline", "Record or load at least one command before running optimization.", parent=self.root
             )
             return
-        try:
-            cmd_idx = int(self.var_opt_cmd_index.get().strip())
-            baseline_tick = max(0, int(self.var_opt_baseline_tick.get().strip()))
-            auto_cutoff = bool(self.var_opt_auto_cutoff.get())
-            eval_tick = 0 if auto_cutoff else int(self.var_opt_eval_tick.get().strip())
-            max_eval_ticks = max(1, int(self.var_opt_max_ticks.get().strip() or "30000"))
-            trial_timeout = max(1.0, float(self.var_opt_timeout.get().strip() or "45"))
-            dt_range = max(0, int(self.var_opt_dt_range.get().strip()))
-            dt_step = max(1, int(self.var_opt_dt_step.get().strip()))
-            dxy_range = max(0.0, float(self.var_opt_dxy_range.get().strip()))
-            dxy_step = max(1.0, float(self.var_opt_dxy_step.get().strip()))
-            max_trials = max(1, int(self.var_opt_max_trials.get().strip()))
-            seed = int(self.var_opt_seed.get().strip())
-            target_x = float(self.var_opt_target_x.get().strip() or "0")
-            target_y = float(self.var_opt_target_y.get().strip() or "0")
-        except ValueError as exc:
-            messagebox.showerror("Invalid Parameters", f"Check numeric inputs: {exc}", parent=self.root)
+        cfg = self._parse_optimizer_form()
+        if cfg is None:
             return
 
-        if cmd_idx < 0 or cmd_idx >= len(self.movie_commands):
-            messagebox.showerror(
-                "Invalid Command Index", f"Cmd Idx must be 0..{len(self.movie_commands) - 1}.", parent=self.root
-            )
-            return
-        if not auto_cutoff and eval_tick < baseline_tick:
-            messagebox.showerror(
-                "Invalid Ticks", "Eval T must be >= Baseline T (or enable Until Victory).", parent=self.root
-            )
-            return
-
-        space: list[ParamSpec] = []
-        if dt_range > 0:
-            space.append(IntRange("dt", -dt_range, dt_range, step=dt_step))
-        if dxy_range > 0.0:
-            space.append(FloatRange("dx", -dxy_range, dxy_range, step=dxy_step))
-            space.append(FloatRange("dy", -dxy_range, dxy_range, step=dxy_step))
+        base_cmds = copy.deepcopy(self.movie_commands)
+        space, builder = make_multi_command_perturbation_builder(
+            cfg["cmd_indices"],
+            dt_range=cfg["dt_range"],
+            dt_step=cfg["dt_step"],
+            dxy_range=cfg["dxy_range"],
+            dxy_step=cfg["dxy_step"],
+            base_commands=base_cmds,
+        )
         if not space:
             messagebox.showerror("Empty Search Space", "Set ±dT > 0 or ±dXY > 0.", parent=self.root)
             return
 
+        workers = int(cfg["workers"])
+        map_path = str(self.latest_state.get("mapPath") or (self.movie_header or {}).get("mapPath") or "")
+        movie_seed_raw = (self.movie_header or {}).get("initialSeed", self.latest_state.get("seed"))
+        fixed_seed = int(movie_seed_raw) if movie_seed_raw is not None else None
+        if workers > 1:
+            if not is_valid_rw_install_dir(self.launcher_config.steam_rw_dir):
+                messagebox.showerror(
+                    "Steam RW Folder Needed",
+                    "Configure your Steam Rusted Warfare path via Setup... before using multi-worker parallel search.",
+                    parent=self.root,
+                )
+                return
+            if not map_path:
+                messagebox.showerror("Map Path Unknown", "Load a match before starting parallel workers.", parent=self.root)
+                return
+
         strategy = self.var_opt_strategy.get().strip()
         obj_name = self.var_opt_objective.get().strip()
-        base_cmds = copy.deepcopy(self.movie_commands)
         self._opt_pre_search_commands = copy.deepcopy(base_cmds)
-        target_units = list(base_cmds[cmd_idx].get("units", []))
-        builder = make_command_perturbation_builder(
-            command_index=cmd_idx,
-            tick_param="dt" if dt_range > 0 else None,
-            dx_param="dx" if dxy_range > 0.0 else None,
-            dy_param="dy" if dxy_range > 0.0 else None,
-        )
+        target_units: list[int] = []
+        for idx in cfg["cmd_indices"]:
+            for uid in base_cmds[idx].get("units", []):
+                if int(uid) not in target_units:
+                    target_units.append(int(uid))
 
         self.opt_tree.delete(*self.opt_tree.get_children())
         self._opt_cancel_event.clear()
         self._opt_running = True
         self._opt_last_result = None
         target_desc = (
-            f"Until Victory (cap +{max_eval_ticks}t, {trial_timeout:.0f}s/trial)" if auto_cutoff else f"T{eval_tick}"
+            f"Until Victory (cap +{cfg['max_eval_ticks']}t, {cfg['trial_timeout']:.0f}s/trial)"
+            if cfg["auto_cutoff"]
+            else f"T{cfg['eval_tick']}"
         )
-        self.var_opt_status.set(f"Preparing baseline @T{baseline_tick} -> {target_desc}...")
+        worker_note = f" [{workers} parallel workers]" if workers > 1 else ""
+        self.var_opt_status.set(
+            f"Preparing baseline @T{cfg['baseline_tick']} -> {target_desc}{worker_note}..."
+        )
 
         def worker() -> None:
-            done_event: tuple[str, Any] | None = None
-            try:
-                opt = TasOptimizer(
+            self._execute_optimizer_worker(
+                cli=cli,
+                cfg=cfg,
+                base_cmds=base_cmds,
+                space=space,
+                builder=builder,
+                strategy=strategy,
+                obj_name=obj_name,
+                target_units=target_units,
+                map_path=map_path,
+                fixed_seed=fixed_seed,
+            )
+
+        threading.Thread(target=worker, name="rwtas-optimizer", daemon=True).start()
+
+    def _execute_optimizer_worker(
+        self,
+        *,
+        cli: RwTasClient,
+        cfg: dict[str, Any],
+        base_cmds: list[dict[str, Any]],
+        space: list[Any],
+        builder: Any,
+        strategy: str,
+        obj_name: str,
+        target_units: list[int],
+        map_path: str,
+        fixed_seed: int | None,
+    ) -> None:
+        workers = int(cfg["workers"])
+        done_event: tuple[str, Any] | None = None
+        pool: ParallelWorkerPool | None = None
+        try:
+            if workers > 1:
+                pool = ParallelWorkerPool(
+                    worker_count=workers,
+                    launcher_config=self.launcher_config,
+                    map_path=map_path,
+                    fixed_seed=fixed_seed,
+                )
+                worker_clients = pool.start(cancel_event=self._opt_cancel_event)
+                runner: TasOptimizer | ParallelTasOptimizer = ParallelTasOptimizer(
+                    clients=worker_clients,
+                    base_commands=base_cmds,
+                    baseline_tick=cfg["baseline_tick"],
+                    eval_tick=None if cfg["auto_cutoff"] else cfg["eval_tick"],
+                    seek_timeout_s=cfg["trial_timeout"],
+                    stop_on_victory=(obj_name == "victory_igt" or cfg["auto_cutoff"]),
+                    auto_cutoff=cfg["auto_cutoff"],
+                    max_eval_ticks=cfg["max_eval_ticks"],
+                )
+            else:
+                runner = TasOptimizer(
                     client=cli,
                     base_commands=base_cmds,
-                    baseline_tick=baseline_tick,
-                    eval_tick=None if auto_cutoff else eval_tick,
-                    seek_timeout_s=trial_timeout,
-                    stop_on_victory=(obj_name == "victory_igt" or auto_cutoff),
-                    auto_cutoff=auto_cutoff,
-                    max_eval_ticks=max_eval_ticks,
+                    baseline_tick=cfg["baseline_tick"],
+                    eval_tick=None if cfg["auto_cutoff"] else cfg["eval_tick"],
+                    seek_timeout_s=cfg["trial_timeout"],
+                    stop_on_victory=(obj_name == "victory_igt" or cfg["auto_cutoff"]),
+                    auto_cutoff=cfg["auto_cutoff"],
+                    max_eval_ticks=cfg["max_eval_ticks"],
                 )
-                base_metrics = opt.prepare_baseline(cancel_event=self._opt_cancel_event)
-                objective = make_builtin_objective(
-                    obj_name,
-                    baseline_enemy_hp=base_metrics.enemy_hp,
-                    unit_ids=target_units,
-                    target_x=target_x,
-                    target_y=target_y,
-                )
-                base_score = float(objective(base_metrics))
-                self._ui_queue.put(("opt_baseline", (base_score, base_metrics)))
-                res = opt.run_search(
-                    strategy=strategy,
-                    param_space=space,
-                    builder=builder,
-                    objective=objective,
-                    max_trials=max_trials,
-                    seed=seed,
-                    cancel_event=self._opt_cancel_event,
-                    on_trial=lambda tr, best: self._ui_queue.put(("opt_trial", (tr, best))),
-                    evaluate_baseline=False,
-                )
-                res.baseline_score = base_score
-                done_event = ("opt_done", res)
-            except Exception as exc:
-                done_event = ("opt_err", str(exc))
-            finally:
+            base_metrics = runner.prepare_baseline(cancel_event=self._opt_cancel_event)
+            objective = make_builtin_objective(
+                obj_name,
+                baseline_enemy_hp=base_metrics.enemy_hp,
+                unit_ids=target_units,
+                target_x=cfg["target_x"],
+                target_y=cfg["target_y"],
+            )
+            base_score = float(objective(base_metrics))
+            self._ui_queue.put(("opt_baseline", (base_score, base_metrics)))
+            res = runner.run_search(
+                strategy=strategy,
+                param_space=space,
+                builder=builder,
+                objective=objective,
+                max_trials=cfg["max_trials"],
+                seed=cfg["seed"],
+                cancel_event=self._opt_cancel_event,
+                on_trial=lambda tr, best: self._ui_queue.put(("opt_trial", (tr, best))),
+                evaluate_baseline=False,
+            )
+            res.baseline_score = base_score
+            done_event = ("opt_done", res)
+        except Exception as exc:
+            done_event = ("opt_err", str(exc))
+        finally:
+            if pool is not None:
+                pool.stop()
+            if workers == 1:
                 try:
                     cli.replace_all_commands(base_cmds, increment_rerecord=False, auto_resync=False)
                 except Exception:
                     pass
-                if done_event is not None:
-                    self._ui_queue.put(done_event)
-
-        threading.Thread(target=worker, name="rwtas-optimizer", daemon=True).start()
+            if done_event is not None:
+                self._ui_queue.put(done_event)
 
     def _stop_optimizer_search(self) -> None:
         self._opt_cancel_event.set()

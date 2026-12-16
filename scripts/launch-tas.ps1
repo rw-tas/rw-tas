@@ -23,6 +23,8 @@ param(
     [Nullable[int]]$GreenzoneMaxSlots = $null,
     [Nullable[int]]$GreenzoneMaxMb = $null,
     [Nullable[int]]$IpcPort = $null,
+    [string]$HotkeysFile = "",
+    [string]$HotkeyPreset = "",
     [switch]$JdwpDebug,
     [int]$DebugPort = 5005,
     [switch]$NoSound,
@@ -121,6 +123,12 @@ if ($null -ne $GreenzoneMaxMb) {
 }
 if ($null -ne $IpcPort) {
     $jvmArgs.Add("-Drwtas.ipcPort=$IpcPort")
+}
+if ($HotkeysFile -ne "") {
+    $jvmArgs.Add("-Drwtas.hotkeysFile=$HotkeysFile")
+}
+if ($HotkeyPreset -ne "") {
+    $jvmArgs.Add("-Drwtas.hotkeyPreset=$HotkeyPreset")
 }
 if ($JdwpDebug) {
     $jvmArgs.Add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=$DebugPort")
