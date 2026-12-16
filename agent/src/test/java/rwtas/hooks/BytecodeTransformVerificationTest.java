@@ -27,6 +27,7 @@ import java.util.jar.JarFile;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -163,6 +164,15 @@ class BytecodeTransformVerificationTest {
                             "Mismatch for HotkeyConfig key name: " + e.getKey());
                 }
             }
+
+            Class<?> gfxClass = Class.forName("org.newdawn.slick.Graphics", false, loader);
+            Class<?> fontClass = Class.forName("org.newdawn.slick.Font", false, loader);
+            assertNotNull(gfxClass.getMethod("getFont"));
+            assertNotNull(gfxClass.getMethod("setFont", fontClass));
+            assertNotNull(gfxClass.getMethod("resetFont"));
+            assertNotNull(fontClass.getMethod("getWidth", String.class));
+            assertNotNull(fontClass.getMethod("getHeight", String.class));
+            assertNotNull(fontClass.getMethod("getLineHeight"));
         }
     }
 

@@ -23,6 +23,13 @@ public final class SlickHudOverlay {
     private static final int MODE_COMPACT = 0;
     private static final int MODE_EXPANDED = 1;
     private static final int MODE_HIDDEN = 2;
+    private static final float FALLBACK_CHAR_WIDTH = 9.0f;
+    private static final float FALLBACK_LINE_HEIGHT = 19.0f;
+    private static final float LINE_GAP = 2.0f;
+    private static final float HORIZONTAL_PAD = 20.0f;
+    private static final float VERTICAL_PAD = 14.0f;
+    private static final int MAX_FILENAME_CHARS = 36;
+    private static final int MAX_TOAST_CHARS = 96;
 
     private final Object modeLock = new Object();
     private final WaypointOverlayRenderer waypointOverlayRenderer = new WaypointOverlayRenderer();
@@ -81,11 +88,12 @@ public final class SlickHudOverlay {
             return;
         }
         HookHealth health = runtime.getHookHealth();
+        float warningBannerBottomY = 12.0f;
         if (health.hasWarnings()) {
             health.logLoudWarningIfUnhealthy();
             if (SlickGraphicsBridge.ensureInitialized(graphics)) {
                 ensureColors();
-                renderHealthWarningBanner(graphics, health);
+                warningBannerBottomY = renderHealthWarningBanner(graphics, health);
             }
             if (!EngineBridge.isInTasEligibleMatch(engine)) {
                 return;
@@ -172,7 +180,9 @@ public final class SlickHudOverlay {
                 waypointOverlayEnabled ? "ON" : "OFF",
                 Double.valueOf(savestates.getAvgSaveLatencyMs()),
                 Double.valueOf(savestates.getAvgLoadLatencyMs()));
-        String movieFileName = movieMgr.getMovieFile() != null ? movieMgr.getMovieFile().getName() : "(unsaved)";
+        String movieFileName = movieMgr.getMovieFile() != null
+                ? truncateWithEllipsis(movieMgr.getMovieFile().getName(), MAX_FILENAME_CHARS)
+                : "(unsaved)";
         String line5 = "Movie: [Shift+" + hk.getShortLabel(HotkeyConfig.Action.MOVIE_MODE) + "] Rec  ["
                 + hk.getShortLabel(HotkeyConfig.Action.MOVIE_MODE) + "] Play/R+W  ["
                 + hk.getShortLabel(HotkeyConfig.Action.MOVIE_SAVE) + "] Save  [Shift+"
@@ -181,45 +191,62 @@ public final class SlickHudOverlay {
                 + hk.getShortLabel(HotkeyConfig.Action.CLEAR_STAGED) + "] Clr  |  " + movieFileName;
 
         boolean expanded = (displayMode == MODE_EXPANDED);
-        boolean hasToast = (toast != null);
+        String displayToast = toast != null ? truncateWithEllipsis(toast, MAX_TOAST_CHARS) : null;
+        boolean hasToast = (displayToast != null && !displayToast.isEmpty());
 
         float x = 12.0f;
-        float y = health.hasWarnings() ? 78.0f : 12.0f;
-        float width = expanded ? 770.0f : 680.0f;
+        float y = health.hasWarnings() ? (warningBannerBottomY + 8.0f) : 12.0f;
         int lineCount = 2 + (expanded ? 3 : 0) + (hasToast ? 1 : 0);
-        float height = 14.0f + lineCount * 18.0f;
 
-        SlickGraphicsBridge.pushAndReset(graphics);
+        Object savedFont = SlickGraphicsBridge.pushAndReset(graphics);
         try {
+            float lineHeight = SlickGraphicsBridge.getLineHeight(graphics, FALLBACK_LINE_HEIGHT);
+            float lineStep = lineHeight + LINE_GAP;
+            float[] lineWidths = new float[lineCount];
+            int wi = 0;
+            lineWidths[wi++] = SlickGraphicsBridge.getStringWidth(graphics, line1, FALLBACK_CHAR_WIDTH);
+            lineWidths[wi++] = SlickGraphicsBridge.getStringWidth(graphics, line2, FALLBACK_CHAR_WIDTH);
+            if (expanded) {
+                lineWidths[wi++] = SlickGraphicsBridge.getStringWidth(graphics, line3, FALLBACK_CHAR_WIDTH);
+                lineWidths[wi++] = SlickGraphicsBridge.getStringWidth(graphics, line4, FALLBACK_CHAR_WIDTH);
+                lineWidths[wi++] = SlickGraphicsBridge.getStringWidth(graphics, line5, FALLBACK_CHAR_WIDTH);
+            }
+            if (hasToast) {
+                lineWidths[wi] = SlickGraphicsBridge.getStringWidth(graphics, displayToast, FALLBACK_CHAR_WIDTH);
+            }
+
+            float width = computeBoxWidth(lineWidths, expanded ? 620.0f : 520.0f, HORIZONTAL_PAD);
+            float height = computeBoxHeight(lineCount, lineHeight, LINE_GAP, VERTICAL_PAD);
+
             SlickGraphicsBridge.setColor(graphics, bgColor);
             SlickGraphicsBridge.fillRect(graphics, x, y, width, height);
 
             SlickGraphicsBridge.setColor(graphics, colorForMode(mode));
             SlickGraphicsBridge.drawRect(graphics, x, y, width, height);
 
-            float textY = y + 8.0f;
+            float textY = y + (VERTICAL_PAD * 0.5f);
             SlickGraphicsBridge.setColor(graphics, textColor);
             SlickGraphicsBridge.drawString(graphics, line1, x + 10.0f, textY);
-            textY += 18.0f;
+            textY += lineStep;
 
             SlickGraphicsBridge.setColor(graphics, dimTextColor);
             SlickGraphicsBridge.drawString(graphics, line2, x + 10.0f, textY);
-            textY += 18.0f;
+            textY += lineStep;
 
             if (expanded) {
                 SlickGraphicsBridge.drawString(graphics, line3, x + 10.0f, textY);
-                textY += 18.0f;
+                textY += lineStep;
                 SlickGraphicsBridge.drawString(graphics, line4, x + 10.0f, textY);
-                textY += 18.0f;
+                textY += lineStep;
                 SlickGraphicsBridge.drawString(graphics, line5, x + 10.0f, textY);
-                textY += 18.0f;
+                textY += lineStep;
             }
             if (hasToast) {
                 SlickGraphicsBridge.setColor(graphics, toastColor);
-                SlickGraphicsBridge.drawString(graphics, toast, x + 10.0f, textY);
+                SlickGraphicsBridge.drawString(graphics, displayToast, x + 10.0f, textY);
             }
         } finally {
-            SlickGraphicsBridge.pop(graphics);
+            SlickGraphicsBridge.pop(graphics, savedFont);
         }
     }
 
@@ -240,34 +267,73 @@ public final class SlickHudOverlay {
         colorsInit = true;
     }
 
-    private void renderHealthWarningBanner(Object graphics, HookHealth health) {
+    private float renderHealthWarningBanner(Object graphics, HookHealth health) {
         List<String> warnings = health.evaluateWarnings();
         String firstWarning = warnings.isEmpty() ? health.getSummary() : warnings.get(0);
-        if (firstWarning.length() > 92) {
-            firstWarning = firstWarning.substring(0, 89) + "...";
-        }
+        firstWarning = truncateWithEllipsis(firstWarning, 92);
         String headline = "RW-TAS WARNING: Incompatible Rusted Warfare version or broken hooks ("
                 + warnings.size() + " issue" + (warnings.size() == 1 ? "" : "s") + ")!";
         String detail = firstWarning + "  [See rw-tas.log]";
 
         float x = 12.0f;
         float y = 12.0f;
-        float width = 770.0f;
-        float height = 56.0f;
 
-        SlickGraphicsBridge.pushAndReset(graphics);
+        Object savedFont = SlickGraphicsBridge.pushAndReset(graphics);
         try {
+            float lineHeight = SlickGraphicsBridge.getLineHeight(graphics, FALLBACK_LINE_HEIGHT);
+            float lineStep = lineHeight + LINE_GAP;
+            float[] lineWidths = new float[]{
+                SlickGraphicsBridge.getStringWidth(graphics, headline, FALLBACK_CHAR_WIDTH),
+                SlickGraphicsBridge.getStringWidth(graphics, detail, FALLBACK_CHAR_WIDTH)
+            };
+            float width = computeBoxWidth(lineWidths, 620.0f, HORIZONTAL_PAD);
+            float height = computeBoxHeight(2, lineHeight, LINE_GAP, VERTICAL_PAD);
+
             SlickGraphicsBridge.setColor(graphics, warnBgColor);
             SlickGraphicsBridge.fillRect(graphics, x, y, width, height);
             SlickGraphicsBridge.setColor(graphics, warnBorderColor);
             SlickGraphicsBridge.drawRect(graphics, x, y, width, height);
+            float textY = y + (VERTICAL_PAD * 0.5f);
             SlickGraphicsBridge.setColor(graphics, toastColor);
-            SlickGraphicsBridge.drawString(graphics, headline, x + 10.0f, y + 8.0f);
+            SlickGraphicsBridge.drawString(graphics, headline, x + 10.0f, textY);
             SlickGraphicsBridge.setColor(graphics, textColor);
-            SlickGraphicsBridge.drawString(graphics, detail, x + 10.0f, y + 28.0f);
+            SlickGraphicsBridge.drawString(graphics, detail, x + 10.0f, textY + lineStep);
+            return y + height;
         } finally {
-            SlickGraphicsBridge.pop(graphics);
+            SlickGraphicsBridge.pop(graphics, savedFont);
         }
+    }
+
+    /** Computes an auto-fit HUD box width from measured line pixel widths plus horizontal padding. */
+    public static float computeBoxWidth(float[] lineWidths, float minWidth, float horizontalPad) {
+        float maxLine = 0.0f;
+        if (lineWidths != null) {
+            for (int i = 0; i < lineWidths.length; i++) {
+                if (lineWidths[i] > maxLine) {
+                    maxLine = lineWidths[i];
+                }
+            }
+        }
+        return Math.max(minWidth, maxLine + Math.max(0.0f, horizontalPad));
+    }
+
+    /** Computes an auto-fit HUD box height from rendered line count, font line height, inter-line gap, and padding. */
+    public static float computeBoxHeight(int lineCount, float lineHeight, float lineGap, float verticalPad) {
+        int clampedLines = Math.max(1, lineCount);
+        float lh = Math.max(12.0f, lineHeight);
+        float gap = Math.max(0.0f, lineGap);
+        return Math.max(0.0f, verticalPad) + clampedLines * lh + (clampedLines - 1) * gap;
+    }
+
+    /** Truncates overly long labels with an ASCII ellipsis so dynamic boxes stay within screen bounds. */
+    public static String truncateWithEllipsis(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        if (maxChars <= 3 || text.length() <= maxChars) {
+            return text;
+        }
+        return text.substring(0, maxChars - 3) + "...";
     }
 
     private Object colorForMode(TasMode mode) {

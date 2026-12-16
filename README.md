@@ -18,7 +18,7 @@ A standalone JVM `-javaagent` Tool-Assisted Speedrun (TAS) framework and externa
 ## Quick Start (Windows & Linux / Steam Deck)
 
 ### Option A: Windows Portable Release (Recommended — No Python or Java Install Required)
-1. Download **`RW-TAS-v1.1.0-Windows-Portable.zip`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder (for example, `C:\Games\RW-TAS\`).
+1. Download **`RW-TAS-v1.1.1-Windows-Portable.zip`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder (for example, `C:\Games\RW-TAS\`).
 2. Double-click **`Launch-RW-TAS.bat`** to open **RW-TAS Studio**.
 3. Click **`Launch RW`** in the top-left corner:
    - RW-TAS automatically detects your Steam Rusted Warfare v1.15 folder across primary and secondary Steam libraries (or opens **Setup...** so you can browse to the folder containing `game-lib.jar` once).
@@ -26,17 +26,17 @@ A standalone JVM `-javaagent` Tool-Assisted Speedrun (TAS) framework and externa
 4. Start any **Campaign**, **Skirmish**, or **Survival** singleplayer mission!
 
 ### Option B: Linux / Steam Deck Release (`.tar.gz`)
-1. Download **`RW-TAS-v1.1.0-Linux.tar.gz`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder:
+1. Download **`RW-TAS-v1.1.1-Linux.tar.gz`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder:
    ```bash
-   tar xzf RW-TAS-v1.1.0-Linux.tar.gz
-   cd RW-TAS-v1.1.0-Linux
+   tar xzf RW-TAS-v1.1.1-Linux.tar.gz
+   cd RW-TAS-v1.1.1-Linux
    ./Launch-RW-TAS.sh
    ```
    *(Requires Python `3.10+` with Tkinter; on minimal Debian/Ubuntu/WSL2 installs run `sudo apt install -y python3-tk x11-xserver-utils` once.)*
 2. Click **`Launch RW`** — RW-TAS auto-detects native Steam / Flatpak / Steam Deck libraries and runs RW's bundled `jvm-linux/bin/java` with `LD_LIBRARY_PATH` configured automatically.
 
 ### Option C: Lite Release (Windows/Cross-Platform With System Python 3.10+ & Tkinter)
-1. Download **`RW-TAS-v1.1.0-Lite.zip`** (< 1 MB) and extract it outside your Steam folder.
+1. Download **`RW-TAS-v1.1.1-Lite.zip`** (< 1 MB) and extract it outside your Steam folder.
 2. Double-click **`Launch-RW-TAS-Lite.bat`** (Windows) or run **`./Launch-RW-TAS.sh`** (Linux) and click **`Launch RW`**.
 
 ### Option D: Build & Run From Source
@@ -142,6 +142,8 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
   Install `python3-tk` (for TAStudio) and `x11-xserver-utils` (provides `xrandr`, which Rusted Warfare's bundled LWJGL 2 queries on startup): `sudo apt install -y python3-tk x11-xserver-utils`.
 - **Where are my `.rwtas` movies, `.replay` exports, and logs saved?**
   Inside the `runs/` and `logs/` folders next to `Launch-RW-TAS.bat` — **never** inside your Steam Rusted Warfare directory.
+- **Reporting a bug or compatibility issue:**
+  Click **`Export Diagnostics...`** (inside **Prefs / Keys...** or on the **Lint & Remap** tab) to generate a path-scrubbed `.zip` containing your runtime info, `HookHealth` status, and anonymized logs (zero Steam files, movies, or personal paths).
 
 ---
 
@@ -168,10 +170,10 @@ Invoke-ScriptAnalyzer -Path scripts -Recurse
 .\scripts\verify-roster.ps1
 
 # Build Portable Official CPython ZIP + Lite ZIP + SHA256SUMS.txt (Windows):
-.\scripts\build-release.ps1 -Version 1.1.0
+.\scripts\build-release.ps1 -Version 1.1.1
 
 # Build Linux / Steam Deck tarball (Linux):
-./scripts/build-linux-release.sh --version 1.1.0
+./scripts/build-linux-release.sh --version 1.1.1
 ```
 
 ---

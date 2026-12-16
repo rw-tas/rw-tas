@@ -20,6 +20,12 @@ public final class SlickGraphicsBridge {
     private static Method popTransformMethod;
     private static Method resetTransformMethod;
     private static Method clearClipMethod;
+    private static Method getFontMethod;
+    private static Method setFontMethod;
+    private static Method resetFontMethod;
+    private static Method fontGetWidthMethod;
+    private static Method fontGetHeightMethod;
+    private static Method fontGetLineHeightMethod;
     private static Method setColorMethod;
     private static Method fillRectMethod;
     private static Method drawRectMethod;
@@ -51,12 +57,19 @@ public final class SlickGraphicsBridge {
                 ClassLoader cl = graphics.getClass().getClassLoader();
                 Class<?> gfxClass = Class.forName("org.newdawn.slick.Graphics", false, cl);
                 Class<?> colorClass = Class.forName("org.newdawn.slick.Color", false, cl);
+                Class<?> fontClass = Class.forName("org.newdawn.slick.Font", false, cl);
 
                 colorRgbaCtor = colorClass.getConstructor(float.class, float.class, float.class, float.class);
                 pushTransformMethod = gfxClass.getMethod("pushTransform");
                 popTransformMethod = gfxClass.getMethod("popTransform");
                 resetTransformMethod = gfxClass.getMethod("resetTransform");
                 clearClipMethod = gfxClass.getMethod("clearClip");
+                getFontMethod = gfxClass.getMethod("getFont");
+                setFontMethod = gfxClass.getMethod("setFont", fontClass);
+                resetFontMethod = gfxClass.getMethod("resetFont");
+                fontGetWidthMethod = fontClass.getMethod("getWidth", String.class);
+                fontGetHeightMethod = fontClass.getMethod("getHeight", String.class);
+                fontGetLineHeightMethod = fontClass.getMethod("getLineHeight");
                 setColorMethod = gfxClass.getMethod("setColor", colorClass);
                 fillRectMethod = gfxClass.getMethod("fillRect", float.class, float.class, float.class, float.class);
                 drawRectMethod = gfxClass.getMethod("drawRect", float.class, float.class, float.class, float.class);
@@ -85,20 +98,103 @@ public final class SlickGraphicsBridge {
         }
     }
 
-    public static void pushAndReset(Object graphics) {
+    /**
+     * Pushes the Slick2D graphics transform, clears clipping, and resets the active Slick2D font to
+     * {@code Graphics.DEFAULT_FONT} so overlays never inherit RW's Victory banner or Escape menu fonts.
+     *
+     * @return the previously active Slick2D {@code Font} object to pass back to {@link #pop(Object, Object)},
+     *         or {@code null} if unavailable.
+     */
+    public static Object pushAndReset(Object graphics) {
+        Object prevFont = null;
         try {
             pushTransformMethod.invoke(graphics);
             resetTransformMethod.invoke(graphics);
             clearClipMethod.invoke(graphics);
+            if (getFontMethod != null) {
+                prevFont = getFontMethod.invoke(graphics);
+            }
+            if (resetFontMethod != null) {
+                resetFontMethod.invoke(graphics);
+                if (getFontMethod != null
+                        && getFontMethod.invoke(graphics) == null
+                        && prevFont != null
+                        && setFontMethod != null) {
+                    setFontMethod.invoke(graphics, prevFont);
+                }
+            }
         } catch (Throwable ignored) {
         }
+        return prevFont;
     }
 
     public static void pop(Object graphics) {
+        pop(graphics, null);
+    }
+
+    public static void pop(Object graphics, Object savedFont) {
+        try {
+            if (savedFont != null && setFontMethod != null) {
+                setFontMethod.invoke(graphics, savedFont);
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             popTransformMethod.invoke(graphics);
         } catch (Throwable ignored) {
         }
+    }
+
+    public static float getStringWidth(Object graphics, String text, float fallbackCharWidth) {
+        if (text == null || text.isEmpty()) {
+            return 0.0f;
+        }
+        try {
+            if (graphics != null && getFontMethod != null && fontGetWidthMethod != null) {
+                Object font = getFontMethod.invoke(graphics);
+                if (font != null) {
+                    Object w = fontGetWidthMethod.invoke(font, text);
+                    if (w instanceof Number) {
+                        float width = ((Number) w).floatValue();
+                        if (width > 0.0f) {
+                            return width;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return text.length() * fallbackCharWidth;
+    }
+
+    public static float getLineHeight(Object graphics, float fallbackHeight) {
+        try {
+            if (graphics != null && getFontMethod != null) {
+                Object font = getFontMethod.invoke(graphics);
+                if (font != null) {
+                    if (fontGetLineHeightMethod != null) {
+                        Object lh = fontGetLineHeightMethod.invoke(font);
+                        if (lh instanceof Number) {
+                            float h = ((Number) lh).floatValue();
+                            if (h > 0.0f) {
+                                return h;
+                            }
+                        }
+                    }
+                    if (fontGetHeightMethod != null) {
+                        Object hObj = fontGetHeightMethod.invoke(font, "Ag");
+                        if (hObj instanceof Number) {
+                            float h = ((Number) hObj).floatValue();
+                            if (h > 0.0f) {
+                                return h;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallbackHeight;
     }
 
     public static void setColor(Object graphics, Object color) {

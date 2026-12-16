@@ -5,6 +5,25 @@ All notable changes to **RW-TAS** are documented in this file.
 
 ---
 
+## [1.1.1] — 2026-12-16
+
+### In-Game HUD Bugfix
+- **Fixed HUD Font Overflow on Victory & Escape Menu (`SlickGraphicsBridge`, `SlickHudOverlay`, `WaypointOverlayRenderer`):**
+  - Root-caused and fixed a Slick2D font-leak issue where RW's Victory banner or Escape menu left a larger font bound on `Graphics`, causing top-left HUD text and waypoint countdown pills to render oversized and overflow their boxes.
+  - `SlickGraphicsBridge.pushAndReset(...)` now saves RW's active `Font`, resets to Slick2D's fixed-size default font (`Graphics.DEFAULT_FONT`), and restores RW's font in `pop(...)`.
+  - Added exact pixel-width and line-height measurement (`Font.getWidth` / `getLineHeight`) with ellipsis capping on long filenames and toasts so HUD panels, warning banners, and waypoint labels dynamically fit their content with zero overflow.
+
+### TAStudio UI Polish & Community Diagnostics
+- **Live Memory Watch `Hide Trees` Toggle (`mem_hide_trees`):**
+  - Added a persistent **`Hide Trees`** checkbox (on by default, matching Tactical Minimap) to the **Live Memory Watch** tab and **Prefs / Keys...** dialog, using server-side `excludeTrees` filtering alongside client-side filtering.
+  - Fixed `PreferencesDialog` saving so `window_maximized` and `minimap_hide_trees` are preserved cleanly.
+- **Linux Timeline Scroll-Wheel Parity:**
+  - Added Linux `<Button-4>` / `<Button-5>` (zoom) and `<Shift-Button-4>` / `<Shift-Button-5>` (pan) bindings on the Greenzone scrubber and Piano-Roll canvases.
+- **One-Click Path-Scrubbed Diagnostic Bundle (`companion/diagnostics.py`):**
+  - Added **Export Diagnostics...** in both **Prefs / Keys...** and the **Lint & Remap** tab, producing a self-contained `.zip` with `README.txt`, runtime & live `HookHealth` `environment.json`, tail-capped `logs/rw-tas.log`, and local preferences/hotkeys — automatically scrubbing personal user paths and Steam install paths, strictly refusing writes inside Steam, and bundling zero Steam files, `.rwtas` movies, `.replay` exports, or credentials.
+
+---
+
 ## [1.1.0] — 2026-12-16
 
 ### Ergonomics & Tracked Edge Cases

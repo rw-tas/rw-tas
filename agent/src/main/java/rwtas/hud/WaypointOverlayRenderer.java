@@ -146,7 +146,7 @@ public final class WaypointOverlayRenderer {
             }
         }
 
-        SlickGraphicsBridge.pushAndReset(graphics);
+        Object savedFont = SlickGraphicsBridge.pushAndReset(graphics);
         try {
             SlickGraphicsBridge.setLineWidth(graphics, 2.0f);
             for (int i = 0; i < upcoming.size(); i++) {
@@ -159,7 +159,7 @@ public final class WaypointOverlayRenderer {
             }
         } finally {
             SlickGraphicsBridge.resetLineWidth(graphics);
-            SlickGraphicsBridge.pop(graphics);
+            SlickGraphicsBridge.pop(graphics, savedFont);
         }
     }
 
@@ -205,9 +205,10 @@ public final class WaypointOverlayRenderer {
             String label = formatCountdownLabel(cmd, curTick, isStaged);
             float lx = tx + ringR + 4.0f;
             float ly = ty - 8.0f;
-            float lw = Math.max(42.0f, label.length() * 7.5f + 8.0f);
+            float lw = Math.max(42.0f, SlickGraphicsBridge.getStringWidth(graphics, label, 9.0f) + 8.0f);
+            float lh = Math.max(16.0f, SlickGraphicsBridge.getLineHeight(graphics, 19.0f) + 2.0f);
             SlickGraphicsBridge.setColor(graphics, labelBgColor);
-            SlickGraphicsBridge.fillRect(graphics, lx - 3.0f, ly - 1.0f, lw, 16.0f);
+            SlickGraphicsBridge.fillRect(graphics, lx - 3.0f, ly - 1.0f, lw, lh);
             SlickGraphicsBridge.setColor(graphics, labelTextColor);
             SlickGraphicsBridge.drawString(graphics, label, lx, ly);
         }

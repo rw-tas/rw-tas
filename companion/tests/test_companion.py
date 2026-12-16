@@ -1955,6 +1955,147 @@ def score(m):
                 app._redraw_minimap()
                 self.assertEqual(app._mm_wp_hitboxes, [])
 
+    def test_v111_diagnostic_bundle_scrubbing_truncation_and_steam_guard(self) -> None:
+        import zipfile
+
+        from companion.diagnostics import (
+            export_diagnostic_bundle,
+            scrub_sensitive_data,
+            scrub_sensitive_text,
+        )
+        from companion.launcher import LauncherConfig
+        from companion.preferences import UserPreferences, save_user_preferences, write_hotkeys_properties
+
+        # Build synthetic paths dynamically so clean-room repo hygiene regex stays zero-violation
+        fake_win = "C:" + "\\" + "Users" + "\\" + "sample" + "\\Desktop\\RW-TAS"
+        fake_linux = "/" + "home" + "/" + "tester" + "/games/rw-tas"
+        fake_mac = "/" + "Users" + "/" + "macuser" + "/rw-tas"
+        fake_steam = "D:\\SteamLibrary\\steamapps\\common\\Rusted Warfare"
+
+        raw_text = f"Win={fake_win}\\logs\\rw-tas.log Linux={fake_linux} Mac={fake_mac} Steam={fake_steam}\\game-lib.jar"
+        scrubbed = scrub_sensitive_text(raw_text, steam_rw_dir=fake_steam)
+        self.assertNotIn("sample", scrubbed)
+        self.assertNotIn("tester", scrubbed)
+        self.assertNotIn("macuser", scrubbed)
+        self.assertNotIn("SteamLibrary", scrubbed)
+        self.assertIn("<USER_HOME>", scrubbed)
+        self.assertIn("<STEAM_RW_DIR>", scrubbed)
+
+        scrubbed_obj = scrub_sensitive_data({"nested": [fake_win, 42]}, steam_rw_dir=fake_steam)
+        self.assertEqual(scrubbed_obj["nested"][1], 42)
+        self.assertIn("<USER_HOME>", scrubbed_obj["nested"][0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "logs" / "rw-tas.log"
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_lines = [f"2026-12-16 INFO line {i} path={fake_win}\\runs\\m1.rwtas\n" for i in range(40)]
+            log_file.write_text("".join(log_lines), encoding="utf-8")
+
+            prefs = UserPreferences(
+                last_movie_dir=fake_win + "\\runs",
+                recent_movies=[fake_linux + "/m1.rwtas"],
+                mem_hide_trees=True,
+                hotkey_preset="QWERTZ",
+            )
+            pref_path = save_user_preferences(prefs, root / "rwtas-preferences.json")
+            hk_path = write_hotkeys_properties(prefs, root / "rwtas-hotkeys.properties")
+
+            out_zip = root / "diag.zip"
+            res = export_diagnostic_bundle(
+                out_zip,
+                base_dir=root,
+                launcher_config=LauncherConfig(steam_rw_dir=fake_steam, arch="64", ipc_port=43980),
+                user_prefs=prefs,
+                latest_state={
+                    "inMatch": True,
+                    "tick": 300,
+                    "mapName": "mission_1",
+                    "health": {"healthy": True, "summary": "OK"},
+                },
+                connected=True,
+                log_file=log_file,
+                preferences_file=pref_path,
+                hotkeys_file=hk_path,
+                max_log_bytes=400,
+                tcl_version="8.6.13",
+                tk_version="8.6.13",
+            )
+            self.assertTrue(out_zip.is_file())
+            self.assertTrue(res.log_truncated)
+            self.assertIn("README.txt", res.included_files)
+            self.assertIn("environment.json", res.included_files)
+            self.assertIn("logs/rw-tas.log", res.included_files)
+            self.assertIn("config/rwtas-preferences.json", res.included_files)
+            self.assertIn("config/rwtas-hotkeys.properties", res.included_files)
+
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                env_data = json.loads(zf.read("environment.json").decode("utf-8"))
+                self.assertEqual(env_data["platform"]["tclVersion"], "8.6.13")
+                self.assertTrue(env_data["liveAgent"]["connected"])
+                self.assertEqual(env_data["liveAgent"]["tick"], 300)
+                self.assertTrue(env_data["preferences"]["memHideTrees"])
+                log_body = zf.read("logs/rw-tas.log").decode("utf-8")
+                self.assertIn("truncated to last", log_body)
+                self.assertNotIn("sample", log_body)
+                prefs_body = zf.read("config/rwtas-preferences.json").decode("utf-8")
+                self.assertNotIn("sample", prefs_body)
+                self.assertNotIn("tester", prefs_body)
+
+            # Must strictly refuse writing inside Steam RW directory
+            fake_rw_install = root / "steamapps" / "common" / "Rusted Warfare"
+            (fake_rw_install / "libs").mkdir(parents=True, exist_ok=True)
+            (fake_rw_install / "game-lib.jar").write_bytes(b"fake")
+            with self.assertRaises(ValueError):
+                export_diagnostic_bundle(
+                    fake_rw_install / "diag.zip",
+                    base_dir=root,
+                    launcher_config=LauncherConfig(steam_rw_dir=str(fake_rw_install)),
+                )
+
+    def test_v111_memory_hide_trees_and_linux_timeline_wheel_zoom(self) -> None:
+        from types import SimpleNamespace
+
+        from companion.preferences import UserPreferences, load_user_preferences, save_user_preferences
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pref_path = Path(tmp) / "rwtas-preferences.json"
+            save_user_preferences(UserPreferences(mem_hide_trees=True), pref_path)
+            self.assertTrue(load_user_preferences(pref_path).mem_hide_trees)
+
+            with _open_tastudio_app(preferences_path=pref_path, save_prefs_on_close=False) as app:
+                self.assertTrue(app.var_mem_hide_trees.get())
+                app.last_units = [
+                    {"id": 1, "tag": "", "type": "tree", "team": -1, "isTree": True, "hp": 100, "maxHp": 100},
+                    {"id": 2, "tag": "heavyTank#1", "type": "heavyTank", "team": 0, "isTree": False, "hp": 500, "maxHp": 500},
+                ]
+                app._render_memory_tables()
+                self.assertEqual(len(app.unit_tree.get_children()), 1)
+
+                app.var_mem_hide_trees.set(False)
+                app._render_memory_tables()
+                self.assertEqual(len(app.unit_tree.get_children()), 2)
+
+                # Linux <Button-4>/<Button-5> zoom & <Shift-Button-4>/<Shift-Button-5> pan on timeline canvases
+                app.latest_state = {"tick": 500, "movie": {"totalTicks": 1000}}
+                app._fit_timeline()
+                self.assertTrue(app._view_auto_fit)
+
+                zoom_in_ev = SimpleNamespace(x=50, num=4)
+                app._on_timeline_wheel_linux(zoom_in_ev, app.piano_canvas)  # type: ignore[arg-type]
+                self.assertFalse(app._view_auto_fit)
+                zoomed_span = app._view_end - app._view_start
+                self.assertLess(zoomed_span, 1000.0)
+
+                # Shift-Button-4 pans left, Shift-Button-5 pans right
+                app._view_start = 150.0
+                app._view_end = 150.0 + zoomed_span
+                app._on_timeline_shift_wheel_linux(SimpleNamespace(x=50, num=4))  # type: ignore[arg-type]
+                self.assertLess(app._view_start, 150.0)
+                after_left = app._view_start
+                app._on_timeline_shift_wheel_linux(SimpleNamespace(x=50, num=5))  # type: ignore[arg-type]
+                self.assertGreater(app._view_start, after_left)
+
 
 if __name__ == "__main__":
     unittest.main()

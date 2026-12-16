@@ -121,6 +121,7 @@ class UserPreferences:
     auto_resync: bool = True
     mem_autorefresh: bool = True
     mem_player_only: bool = False
+    mem_hide_trees: bool = True
     minimap_hide_trees: bool = True
     hud_waypoint_overlay: bool = False
     hud_overlay_lookahead_ticks: int = 300
@@ -161,6 +162,7 @@ class UserPreferences:
             auto_resync=bool(self.auto_resync),
             mem_autorefresh=bool(self.mem_autorefresh),
             mem_player_only=bool(self.mem_player_only),
+            mem_hide_trees=bool(self.mem_hide_trees),
             minimap_hide_trees=bool(self.minimap_hide_trees),
             hud_waypoint_overlay=bool(self.hud_waypoint_overlay),
             hud_overlay_lookahead_ticks=lookahead,
@@ -197,6 +199,7 @@ class UserPreferences:
             auto_resync=bool(data.get("auto_resync", True)),
             mem_autorefresh=bool(data.get("mem_autorefresh", True)),
             mem_player_only=bool(data.get("mem_player_only", False)),
+            mem_hide_trees=bool(data.get("mem_hide_trees", True)),
             minimap_hide_trees=bool(data.get("minimap_hide_trees", True)),
             hud_waypoint_overlay=bool(data.get("hud_waypoint_overlay", False)),
             hud_overlay_lookahead_ticks=int(data.get("hud_overlay_lookahead_ticks", 300)),

@@ -36,6 +36,9 @@ class LintMixin:
         def _push_undo(self, label: str, before_commands: list[dict[str, Any]] | None = None) -> None:
             return None
 
+        def _export_diagnostic_bundle(self, parent: tk.Misc | None = None) -> None:
+            return None
+
     def _build_lint_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=6)
         self.notebook.add(tab, text="Lint & Remap")
@@ -64,6 +67,11 @@ class LintMixin:
         ).pack(side="left", padx=(2, 8))
         ttk.Checkbutton(bar, text="Verify Checkpoints", variable=self.var_lint_verify_cp).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(bar, text="Write Checkpoints on Apply", variable=self.var_lint_write_cp).pack(side="left")
+        ttk.Button(
+            bar,
+            text="Export Diagnostics...",
+            command=self._export_diagnostic_bundle,
+        ).pack(side="right", padx=(6, 0))
 
         status_bar = ttk.Frame(tab)
         status_bar.pack(fill="x", pady=(0, 6))

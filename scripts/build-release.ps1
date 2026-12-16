@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.1.1",
     [string]$OutputDir = "",
     [string]$PythonBaseDir = "",
     [switch]$SkipBuild,

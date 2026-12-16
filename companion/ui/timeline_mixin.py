@@ -125,6 +125,10 @@ class TimelineMixin:
         self.piano_canvas.bind("<Leave>", lambda _e: self._on_timeline_leave())
         self.piano_canvas.bind("<MouseWheel>", lambda e: self._on_timeline_wheel(e, self.piano_canvas))
         self.piano_canvas.bind("<Shift-MouseWheel>", lambda e: self._on_timeline_shift_wheel(e))
+        self.piano_canvas.bind("<Button-4>", lambda e: self._on_timeline_wheel_linux(e, self.piano_canvas))
+        self.piano_canvas.bind("<Button-5>", lambda e: self._on_timeline_wheel_linux(e, self.piano_canvas))
+        self.piano_canvas.bind("<Shift-Button-4>", self._on_timeline_shift_wheel_linux)
+        self.piano_canvas.bind("<Shift-Button-5>", self._on_timeline_shift_wheel_linux)
         self.piano_canvas.bind("<ButtonPress-2>", self._on_pan_start)
         self.piano_canvas.bind("<B2-Motion>", lambda e: self._on_pan_drag(e, self.piano_canvas))
         self.piano_canvas.bind("<ButtonPress-3>", self._on_pan_start)
@@ -292,6 +296,17 @@ class TimelineMixin:
         start, end = self._view_bounds()
         delta = (end - start) * 0.15 * (-1.0 if event.delta > 0 else 1.0)
         self._pan_timeline(delta)
+
+    def _on_timeline_wheel_linux(self, event: tk.Event[Any], canvas: tk.Canvas) -> None:
+        w = max(10, canvas.winfo_width())
+        anchor = float(self._x_to_tick(event.x, w))
+        factor = 0.7 if int(getattr(event, "num", 5)) == 4 else (1.0 / 0.7)
+        self._zoom_timeline(factor, anchor_tick=anchor)
+
+    def _on_timeline_shift_wheel_linux(self, event: tk.Event[Any]) -> None:
+        start, end = self._view_bounds()
+        direction = -1.0 if int(getattr(event, "num", 5)) == 4 else 1.0
+        self._pan_timeline((end - start) * 0.15 * direction)
 
     def _on_pan_start(self, event: tk.Event[Any]) -> None:
         self._pan_drag_last_x = int(event.x)

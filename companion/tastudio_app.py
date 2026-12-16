@@ -16,6 +16,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from .branches import BranchInfo, BranchManager
+from .diagnostics import default_diagnostic_filename, export_diagnostic_bundle
 from .launcher import (
     LauncherConfig,
     is_valid_rw_install_dir,
@@ -171,6 +172,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.var_mem_filter = tk.StringVar(self.root, value="")
         self.var_mem_player_only = tk.BooleanVar(self.root, value=self.user_prefs.mem_player_only)
         self.var_mem_selected_only = tk.BooleanVar(self.root, value=False)
+        self.var_mem_hide_trees = tk.BooleanVar(self.root, value=self.user_prefs.mem_hide_trees)
         self.var_mem_autorefresh = tk.BooleanVar(self.root, value=self.user_prefs.mem_autorefresh)
         self.var_cmd_filter = tk.StringVar(self.root, value="")
         self.var_hud_overlay = tk.BooleanVar(self.root, value=self.user_prefs.hud_waypoint_overlay)
@@ -397,6 +399,10 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.gz_canvas.bind("<Leave>", lambda _e: self._on_timeline_leave())
         self.gz_canvas.bind("<MouseWheel>", lambda e: self._on_timeline_wheel(e, self.gz_canvas))
         self.gz_canvas.bind("<Shift-MouseWheel>", lambda e: self._on_timeline_shift_wheel(e))
+        self.gz_canvas.bind("<Button-4>", lambda e: self._on_timeline_wheel_linux(e, self.gz_canvas))
+        self.gz_canvas.bind("<Button-5>", lambda e: self._on_timeline_wheel_linux(e, self.gz_canvas))
+        self.gz_canvas.bind("<Shift-Button-4>", self._on_timeline_shift_wheel_linux)
+        self.gz_canvas.bind("<Shift-Button-5>", self._on_timeline_shift_wheel_linux)
         self.gz_canvas.bind("<ButtonPress-2>", self._on_pan_start)
         self.gz_canvas.bind("<B2-Motion>", lambda e: self._on_pan_drag(e, self.gz_canvas))
         self.gz_canvas.bind("<ButtonPress-3>", self._on_pan_start)
@@ -455,6 +461,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         ).pack(side="left", padx=(0, 10))
         ttk.Checkbutton(
             bar, text="Selected Only", variable=self.var_mem_selected_only, command=self._refresh_memory_now
+        ).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(
+            bar, text="Hide Trees", variable=self.var_mem_hide_trees, command=self._on_memory_hide_trees_toggled
         ).pack(side="left", padx=(0, 10))
         ttk.Button(bar, text="Refresh Now", command=self._refresh_memory_now).pack(side="left", padx=4)
         ttk.Label(bar, text="Search type/tag/id:").pack(side="right", padx=(6, 4))
@@ -527,14 +536,20 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
 
     def _open_preferences_dialog(self) -> None:
         self._capture_ui_into_preferences()
-        dlg = PreferencesDialog(self.root, self.user_prefs)
+        dlg = PreferencesDialog(
+            self.root,
+            self.user_prefs,
+            on_export_diagnostics=self._export_diagnostic_bundle,
+        )
         if dlg.result is None:
             return
         self.user_prefs = dlg.result
         self.var_auto_resync.set(self.user_prefs.auto_resync)
         self.var_mem_autorefresh.set(self.user_prefs.mem_autorefresh)
         self.var_mem_player_only.set(self.user_prefs.mem_player_only)
+        self.var_mem_hide_trees.set(self.user_prefs.mem_hide_trees)
         self.var_hud_overlay.set(self.user_prefs.hud_waypoint_overlay)
+        self._render_memory_tables()
         self._rebuild_recent_movies_menu()
         try:
             save_user_preferences(
@@ -590,9 +605,56 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.user_prefs.auto_resync = bool(self.var_auto_resync.get())
         self.user_prefs.mem_autorefresh = bool(self.var_mem_autorefresh.get())
         self.user_prefs.mem_player_only = bool(self.var_mem_player_only.get())
+        self.user_prefs.mem_hide_trees = bool(self.var_mem_hide_trees.get())
         if hasattr(self, "var_mm_hide_trees"):
             self.user_prefs.minimap_hide_trees = bool(self.var_mm_hide_trees.get())
         self.user_prefs.hud_waypoint_overlay = bool(self.var_hud_overlay.get())
+
+    def _export_diagnostic_bundle(self, parent: tk.Misc | None = None) -> None:
+        dlg_parent = parent if parent is not None else self.root
+        self._capture_ui_into_preferences()
+        path = filedialog.asksaveasfilename(
+            parent=dlg_parent,
+            title="Export Scrubbed RW-TAS Diagnostic Bundle",
+            initialfile=default_diagnostic_filename(),
+            defaultextension=".zip",
+            filetypes=[("ZIP Archive", "*.zip"), ("All Files", "*.*")],
+        )
+        if not path:
+            return
+        tcl_ver = ""
+        tk_ver = ""
+        try:
+            tcl_ver = str(self.root.tk.call("info", "patchlevel"))
+            tk_ver = str(self.root.tk.call("set", "tk_patchLevel"))
+        except tk.TclError:
+            pass
+        try:
+            res = export_diagnostic_bundle(
+                path,
+                launcher_config=self.launcher_config,
+                user_prefs=self.user_prefs,
+                latest_state=self.latest_state,
+                connected=bool(self.client is not None and self.client.connected),
+                preferences_file=self._preferences_path,
+                tcl_version=tcl_ver,
+                tk_version=tk_ver,
+            )
+            trunc_note = " (log tail truncated)" if res.log_truncated else ""
+            self._set_local_toast(
+                f"Exported diagnostics: {res.output_path.name} ({len(res.included_files)} files{trunc_note})",
+                hold_seconds=6.0,
+            )
+            messagebox.showinfo(
+                "Diagnostic Bundle Exported",
+                f"Saved scrubbed diagnostic bundle to:\n{res.output_path}\n\n"
+                f"Included files ({res.total_bytes:,} bytes):\n- "
+                + "\n- ".join(res.included_files)
+                + "\n\nPersonal user paths and Steam directory paths were automatically anonymized.",
+                parent=dlg_parent,
+            )
+        except Exception as exc:
+            messagebox.showerror("Export Failed", str(exc), parent=dlg_parent)
 
     def _save_current_preferences(self) -> None:
         if not self._save_prefs_on_close:
@@ -860,16 +922,26 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             self.movie_commands = list(self.offline_movie.commands)
             self._refresh_command_table()
 
+    def _on_memory_hide_trees_toggled(self) -> None:
+        self._render_memory_tables()
+        self._refresh_memory_now()
+
     def _refresh_memory_now(self) -> None:
         cli = self.client
         if cli is None or not cli.connected or not self.latest_state.get("inMatch"):
             return
         team_filter = int(self.latest_state.get("playerTeamId", 0)) if self.var_mem_player_only.get() else None
         sel_only = bool(self.var_mem_selected_only.get())
+        exclude_trees = bool(self.var_mem_hide_trees.get())
 
         def worker() -> None:
             try:
-                u_res = cli.get_units(team=team_filter, selected_only=sel_only, limit=400)
+                u_res = cli.get_units(
+                    team=team_filter,
+                    selected_only=sel_only,
+                    exclude_trees=exclude_trees,
+                    limit=400,
+                )
                 t_res = cli.get_teams()
                 self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
             except Exception:
@@ -1261,10 +1333,13 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
     def _render_memory_tables(self) -> None:
         self.unit_tree.delete(*self.unit_tree.get_children())
         flt = self.var_mem_filter.get().strip().lower()
+        hide_trees = bool(self.var_mem_hide_trees.get())
         for u in self.last_units:
             uid = u.get("id", "")
             tag = u.get("tag", "")
             utype = u.get("type", "")
+            if hide_trees and (bool(u.get("isTree")) or str(utype).strip().lower() == "tree"):
+                continue
             if flt and flt not in f"{uid} {tag} {utype}".lower():
                 continue
             hp = f"{float(u.get('hp', 0)):.0f}/{float(u.get('maxHp', 0)):.0f}"

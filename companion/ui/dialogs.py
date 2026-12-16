@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
@@ -591,11 +592,17 @@ class LaunchSettingsDialog(tk.Toplevel):
 class PreferencesDialog(tk.Toplevel):
     """Modal dialog for configurable LWJGL hotkeys (keyboard presets + overrides) and TAStudio preferences."""
 
-    def __init__(self, parent: tk.Misc, initial: UserPreferences) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        initial: UserPreferences,
+        *,
+        on_export_diagnostics: Callable[[tk.Misc], None] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.title("RW-TAS Preferences & Configurable Hotkeys")
-        self.geometry("680x560")
-        self.minsize(600, 480)
+        self.geometry("680x585")
+        self.minsize(600, 500)
         if isinstance(parent, tk.Wm):
             self.transient(parent)
         self.grab_set()
@@ -604,11 +611,13 @@ class PreferencesDialog(tk.Toplevel):
         prefs = initial.normalized()
         self.result: UserPreferences | None = None
         self._initial = prefs
+        self._on_export_diagnostics = on_export_diagnostics
 
         self.var_preset = tk.StringVar(self, value=prefs.hotkey_preset)
         self.var_auto_resync = tk.BooleanVar(self, value=prefs.auto_resync)
         self.var_mem_auto = tk.BooleanVar(self, value=prefs.mem_autorefresh)
         self.var_mem_player = tk.BooleanVar(self, value=prefs.mem_player_only)
+        self.var_mem_hide_trees = tk.BooleanVar(self, value=prefs.mem_hide_trees)
         self.var_hud_overlay = tk.BooleanVar(self, value=prefs.hud_waypoint_overlay)
         self.var_hud_lookahead = tk.StringVar(self, value=str(prefs.hud_overlay_lookahead_ticks))
         self.var_last_movie_dir = tk.StringVar(self, value=prefs.last_movie_dir)
@@ -683,33 +692,42 @@ class PreferencesDialog(tk.Toplevel):
         ttk.Checkbutton(
             gen_tab, text="Filter Live Memory Watch to Player Team only", variable=self.var_mem_player
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Checkbutton(
+            gen_tab, text="Hide map Trees in Live Memory Watch", variable=self.var_mem_hide_trees
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=4)
 
-        ttk.Separator(gen_tab, orient="horizontal").grid(row=3, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Separator(gen_tab, orient="horizontal").grid(row=4, column=0, columnspan=2, sticky="ew", pady=10)
         ttk.Checkbutton(
             gen_tab,
             text="Enable In-Game HUD Waypoint & Prediction Overlay (also toggled by Shift+F7 / Insert)",
             variable=self.var_hud_overlay,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=4)
-        ttk.Label(gen_tab, text="Overlay Lookahead Window (ticks, 60 = 1s):").grid(row=5, column=0, sticky="w", pady=4)
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Label(gen_tab, text="Overlay Lookahead Window (ticks, 60 = 1s):").grid(row=6, column=0, sticky="w", pady=4)
         ttk.Entry(
             gen_tab, textvariable=self.var_hud_lookahead, width=10, validate="key", validatecommand=v_uint
-        ).grid(row=5, column=1, sticky="w", pady=4)
+        ).grid(row=6, column=1, sticky="w", pady=4)
 
-        ttk.Separator(gen_tab, orient="horizontal").grid(row=6, column=0, columnspan=2, sticky="ew", pady=10)
-        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=7, column=0, sticky="w", pady=4)
-        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=7, column=1, sticky="ew", pady=4)
-        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=8, column=0, sticky="w", pady=4)
-        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=8, column=1, sticky="ew", pady=4)
+        ttk.Separator(gen_tab, orient="horizontal").grid(row=7, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=8, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=8, column=1, sticky="ew", pady=4)
+        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=9, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=9, column=1, sticky="ew", pady=4)
         self.btn_clear_recent = ttk.Button(
             gen_tab,
             text=f"Clear Recent Movies List ({len(prefs.recent_movies)})",
             command=self._mark_clear_recent,
         )
-        self.btn_clear_recent.grid(row=9, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        self.btn_clear_recent.grid(row=10, column=0, columnspan=2, sticky="w", pady=(10, 4))
 
         # Footer Buttons
         btns = ttk.Frame(self, padding=(10, 4, 10, 10))
         btns.pack(fill="x")
+        if self._on_export_diagnostics is not None:
+            ttk.Button(
+                btns,
+                text="Export Diagnostic Bundle...",
+                command=self._export_diagnostics_clicked,
+            ).pack(side="left")
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(btns, text="Save & Apply", style="Accent.TButton", command=self._on_save).pack(side="right")
 
@@ -730,6 +748,10 @@ class PreferencesDialog(tk.Toplevel):
         self._clear_recent = True
         self.btn_clear_recent.configure(text="Recent Movies List will be cleared", state="disabled")
 
+    def _export_diagnostics_clicked(self) -> None:
+        if self._on_export_diagnostics is not None:
+            self._on_export_diagnostics(self)
+
     def _on_save(self) -> None:
         try:
             lookahead = max(10, min(6000, int(self.var_hud_lookahead.get().strip() or "300")))
@@ -740,6 +762,7 @@ class PreferencesDialog(tk.Toplevel):
         recent = [] if self._clear_recent else list(self._initial.recent_movies)
         self.result = UserPreferences(
             window_geometry=self._initial.window_geometry,
+            window_maximized=self._initial.window_maximized,
             active_tab=self._initial.active_tab,
             last_movie_dir=self.var_last_movie_dir.get().strip(),
             last_script_dir=self.var_last_script_dir.get().strip(),
@@ -747,6 +770,8 @@ class PreferencesDialog(tk.Toplevel):
             auto_resync=bool(self.var_auto_resync.get()),
             mem_autorefresh=bool(self.var_mem_auto.get()),
             mem_player_only=bool(self.var_mem_player.get()),
+            mem_hide_trees=bool(self.var_mem_hide_trees.get()),
+            minimap_hide_trees=self._initial.minimap_hide_trees,
             hud_waypoint_overlay=bool(self.var_hud_overlay.get()),
             hud_overlay_lookahead_ticks=lookahead,
             hotkey_preset=self.var_preset.get().strip().upper() or "US",
