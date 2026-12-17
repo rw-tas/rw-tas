@@ -4,6 +4,7 @@ import rwtas.core.HookHealth;
 import rwtas.core.TasLogger;
 import rwtas.mappings.Rw115Mappings;
 
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -20,11 +21,13 @@ final class RwHandles {
     private static final Object INIT_LOCK = new Object();
     static volatile boolean initialized;
     private static volatile boolean initFailed;
+    private static volatile ClassLoader boundClassLoader;
 
     static Class<?> gameEngineClass;
     static Class<?> gameLogicClass;
     static Class<?> slickGameClass;
     static Class<?> netEngineClass;
+    static Class<?> gameSetupClass;
     static Class<?> replayEngineClass;
     static Class<?> cmdControllerClass;
     static Class<?> commandClass;
@@ -82,6 +85,7 @@ final class RwHandles {
     static Method cmdReadStreamMethod;
     static Method cmdPrepareServerMethod;
     static Constructor<?> waypointCtor;
+    static Method wpReadStreamMethod;
     static Constructor<?> pointFCtor;
     static Method actionIdOfMethod;
     static Method actionIdValueMethod;
@@ -90,10 +94,13 @@ final class RwHandles {
     static Method unitTypeIdMethod;
     static Method unitTypeByNameMethod;
     static Method gameObjectFindUnitMethod;
+    static Method unitCanAttackMethod;
     static Method unitGetTypeMethod;
     static Method unitGetActionsMethod;
     static Method unitIsBuildingMethod;
     static Method unitCannotBeOrderedMethod;
+    static Method orderableAttackRangeMethod;
+    static Method orderableSightTilesMethod;
     static Method unitListAddMethod;
     static Method modGetEnabledMethod;
     static Method modInfoGetNameMethod;
@@ -120,6 +127,26 @@ final class RwHandles {
     static Constructor<?> outStreamCtor;
     static Constructor<?> outStreamDataCtor;
     static Constructor<?> inStreamBytesCtor;
+    static Constructor<?> inStreamDataCtor;
+    static Method inStreamSetVersionMethod;
+    static Method inStreamGetVersionMethod;
+    static Method inStreamReadByteMethod;
+    static Method inStreamReadBoolMethod;
+    static Method inStreamReadIntMethod;
+    static Method inStreamReadFloatMethod;
+    static Method inStreamReadLongMethod;
+    static Method inStreamReadUtfMethod;
+    static Method inStreamReadUnitIdMethod;
+    static Method inStreamReadEnumMethod;
+    static Method inStreamReadShortMethod;
+    static Method inStreamReadSubStreamMethod;
+    static Method inStreamStartBlockMethod;
+    static Method inStreamStartBlockCompMethod;
+    static Method inStreamNextBlockMethod;
+    static Method inStreamEndBlockMethod;
+    static Method inStreamCheckMarkMethod;
+    static Constructor<?> gameSetupCtor;
+    static Method gameSetupReadStreamMethod;
     static Constructor<?> debugOutStreamCtor;
     static Constructor<?> pathRequestCtor;
     static Constructor<?> pathNodeCtor;
@@ -128,6 +155,7 @@ final class RwHandles {
     static Method slickInputIsKeyDownMethod;
     static Method teamGetByIdMethod;
     static Method teamClearAllMethod;
+    static Method teamSyncUnitCapsMethod;
     static Method aiRefreshCountsMethod;
     static Method aiBaseRefreshCacheMethod;
     static Method scriptEngineGetInstanceMethod;
@@ -191,6 +219,8 @@ final class RwHandles {
     static Field setupAiDifficultyField;
     static Field mapTileWidthField;
     static Field mapTileHeightField;
+    static Field mapInvTileWidthField;
+    static Field mapInvTileHeightField;
     static Field mapWidthTilesField;
     static Field mapHeightTilesField;
     static Field mapFogEnabledField;
@@ -301,6 +331,8 @@ final class RwHandles {
     static Field unitEnergyField;
     static Field unitSelectedField;
     static Field unitTurretsField;
+    static Field unitTransportParentField;
+    static Field unitAttachedParentField;
     static Field unitGeoXField;
     static Field unitGeoYField;
     static Field unitGeoTeamField;
@@ -349,6 +381,8 @@ final class RwHandles {
     static Field teamCreditsField;
     static Field teamCreditsPrevField;
     static Field teamCreditsChangeField;
+    static Field teamAllianceGroupField;
+    static Field teamFogGridField;
     static Field teamLastPingTimeField;
     static Field teamResourceTimerField;
     static Field teamDefeatStartMsField;
@@ -439,17 +473,17 @@ final class RwHandles {
     }
 
     static boolean ensureInitialized(ClassLoader loader) {
-        if (initialized) {
+        if (initialized && (loader == null || loader == boundClassLoader)) {
             return true;
         }
-        if (initFailed) {
+        if (initFailed && (loader == null || loader == boundClassLoader)) {
             return false;
         }
         synchronized (INIT_LOCK) {
-            if (initialized) {
+            if (initialized && (loader == null || loader == boundClassLoader)) {
                 return true;
             }
-            if (initFailed) {
+            if (initFailed && (loader == null || loader == boundClassLoader)) {
                 return false;
             }
             try {
@@ -464,11 +498,15 @@ final class RwHandles {
                 bindTeamsAndAi(cl);
                 bindMissionAndScripts(cl);
 
+                boundClassLoader = cl;
+                initFailed = false;
                 initialized = true;
                 HookHealth.global().recordBridgeInit(true, "");
                 TasLogger.info("EngineBridge initialized cleanly against RW 1.15.");
                 return true;
             } catch (Throwable t) {
+                boundClassLoader = loader;
+                initialized = false;
                 initFailed = true;
                 String msg = t.getClass().getSimpleName() + (t.getMessage() != null ? (": " + t.getMessage()) : "");
                 HookHealth.global().recordBridgeInit(false, msg);
@@ -563,15 +601,18 @@ final class RwHandles {
         netUseSpRulesField = field(netEngineClass, Rw115Mappings.FIELD_NET_USE_SP_RULES);
         netConnectionsField = field(netEngineClass, Rw115Mappings.FIELD_NET_CONNECTIONS);
         netGameSetupField = field(netEngineClass, Rw115Mappings.FIELD_NET_GAME_SETUP);
-        Class<?> setupClass = netGameSetupField.getType();
-        setupFogModeField = field(setupClass, Rw115Mappings.FIELD_SETUP_FOG_MODE);
-        setupRevealedMapField = field(setupClass, Rw115Mappings.FIELD_SETUP_REVEALED_MAP);
-        setupSeedField = field(setupClass, Rw115Mappings.FIELD_SETUP_SEED);
-        setupAiDifficultyField = field(setupClass, Rw115Mappings.FIELD_SETUP_AI_DIFFICULTY);
+        gameSetupClass = loadClass(Rw115Mappings.CLASS_GAME_SETUP, cl);
+        gameSetupCtor = ctor(gameSetupClass);
+        setupFogModeField = field(gameSetupClass, Rw115Mappings.FIELD_SETUP_FOG_MODE);
+        setupRevealedMapField = field(gameSetupClass, Rw115Mappings.FIELD_SETUP_REVEALED_MAP);
+        setupSeedField = field(gameSetupClass, Rw115Mappings.FIELD_SETUP_SEED);
+        setupAiDifficultyField = field(gameSetupClass, Rw115Mappings.FIELD_SETUP_AI_DIFFICULTY);
 
         Class<?> gameMapClass = loadClass(Rw115Mappings.CLASS_GAME_MAP, cl);
         mapTileWidthField = field(gameMapClass, Rw115Mappings.FIELD_MAP_TILE_WIDTH);
         mapTileHeightField = field(gameMapClass, Rw115Mappings.FIELD_MAP_TILE_HEIGHT);
+        mapInvTileWidthField = field(gameMapClass, Rw115Mappings.FIELD_MAP_INV_TILE_WIDTH);
+        mapInvTileHeightField = field(gameMapClass, Rw115Mappings.FIELD_MAP_INV_TILE_HEIGHT);
         mapWidthTilesField = field(gameMapClass, Rw115Mappings.FIELD_MAP_WIDTH_TILES);
         mapHeightTilesField = field(gameMapClass, Rw115Mappings.FIELD_MAP_HEIGHT_TILES);
         mapFogEnabledField = field(gameMapClass, Rw115Mappings.FIELD_MAP_FOG_ENABLED);
@@ -614,6 +655,7 @@ final class RwHandles {
         cmdReadStreamMethod = method(commandClass, Rw115Mappings.METHOD_CMD_READ_STREAM, inStreamClass);
         cmdPrepareServerMethod = method(commandClass, Rw115Mappings.METHOD_CMD_PREPARE_SERVER);
         waypointCtor = ctor(waypointClass);
+        wpReadStreamMethod = method(waypointClass, Rw115Mappings.METHOD_WP_READ_STREAM, inStreamClass);
         pointFCtor = ctor(pointFClass, float.class, float.class);
         actionIdOfMethod = method(actionIdClass, Rw115Mappings.METHOD_ACTION_ID_OF, String.class);
         actionIdValueMethod = method(actionIdClass, Rw115Mappings.METHOD_ACTION_ID_VALUE);
@@ -679,6 +721,26 @@ final class RwHandles {
         outStreamCtor = ctor(outStreamClass);
         outStreamDataCtor = ctor(outStreamClass, DataOutputStream.class);
         inStreamBytesCtor = ctor(inStreamClass, byte[].class);
+        inStreamDataCtor = ctor(inStreamClass, DataInputStream.class);
+        inStreamSetVersionMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_SET_VERSION, int.class);
+        inStreamGetVersionMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_GET_VERSION);
+        inStreamReadByteMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_BYTE);
+        inStreamReadBoolMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_BOOL);
+        inStreamReadIntMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_INT);
+        inStreamReadFloatMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_FLOAT);
+        inStreamReadLongMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_LONG);
+        inStreamReadUtfMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_UTF);
+        inStreamReadUnitIdMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_UNIT_ID);
+        inStreamReadEnumMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_ENUM, Class.class);
+        inStreamReadShortMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_SHORT);
+        inStreamReadSubStreamMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_READ_SUBSTREAM);
+        inStreamStartBlockMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_START_BLOCK, String.class);
+        inStreamStartBlockCompMethod = method(
+                inStreamClass, Rw115Mappings.METHOD_IN_STREAM_START_BLOCK_COMP, String.class, boolean.class);
+        inStreamNextBlockMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_NEXT_BLOCK);
+        inStreamEndBlockMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_END_BLOCK, String.class);
+        inStreamCheckMarkMethod = method(inStreamClass, Rw115Mappings.METHOD_IN_STREAM_CHECK_MARK, String.class);
+        gameSetupReadStreamMethod = method(gameSetupClass, Rw115Mappings.METHOD_SETUP_READ_STREAM, inStreamClass);
         outStreamToBytesMethod = method(outStreamClass, Rw115Mappings.METHOD_OUT_STREAM_TO_BYTES);
         outStreamFlushMethod = method(outStreamClass, Rw115Mappings.METHOD_OUT_STREAM_FLUSH);
         outStreamWriteIntMethod = method(outStreamClass, Rw115Mappings.METHOD_OUT_STREAM_WRITE_INT, int.class);
@@ -755,10 +817,13 @@ final class RwHandles {
 
         gameObjectFindUnitMethod = method(
                 gameObjectClass, Rw115Mappings.METHOD_GAME_OBJECT_FIND_UNIT, long.class, boolean.class);
+        unitCanAttackMethod = method(unitClass, Rw115Mappings.METHOD_UNIT_CAN_ATTACK);
         unitGetTypeMethod = method(unitClass, Rw115Mappings.METHOD_UNIT_GET_TYPE);
         unitGetActionsMethod = method(unitClass, Rw115Mappings.METHOD_UNIT_GET_ACTIONS);
         unitIsBuildingMethod = method(unitClass, Rw115Mappings.METHOD_UNIT_IS_BUILDING);
         unitCannotBeOrderedMethod = method(unitClass, Rw115Mappings.METHOD_UNIT_CANNOT_BE_ORDERED);
+        orderableAttackRangeMethod = method(orderableUnitClass, Rw115Mappings.METHOD_ORDERABLE_ATTACK_RANGE);
+        orderableSightTilesMethod = method(orderableUnitClass, Rw115Mappings.METHOD_ORDERABLE_SIGHT_TILES);
 
         gameObjectIdField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_ID);
         gameObjectXField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_X);
@@ -779,6 +844,8 @@ final class RwHandles {
         unitEnergyField = field(unitClass, Rw115Mappings.FIELD_UNIT_ENERGY);
         unitSelectedField = field(unitClass, Rw115Mappings.FIELD_UNIT_SELECTED);
         unitTurretsField = field(unitClass, Rw115Mappings.FIELD_UNIT_TURRETS);
+        unitTransportParentField = field(unitClass, Rw115Mappings.FIELD_UNIT_TRANSPORT_PARENT);
+        unitAttachedParentField = field(unitClass, Rw115Mappings.FIELD_UNIT_ATTACHED_PARENT);
         unitGeoXField = field(unitClass, Rw115Mappings.FIELD_UNIT_GEO_X);
         unitGeoYField = field(unitClass, Rw115Mappings.FIELD_UNIT_GEO_Y);
         unitGeoTeamField = field(unitClass, Rw115Mappings.FIELD_UNIT_GEO_TEAM);
@@ -849,6 +916,7 @@ final class RwHandles {
 
         teamGetByIdMethod = method(teamClass, Rw115Mappings.METHOD_TEAM_GET_BY_ID, int.class);
         teamClearAllMethod = method(teamClass, Rw115Mappings.METHOD_TEAM_CLEAR_ALL);
+        teamSyncUnitCapsMethod = method(teamClass, Rw115Mappings.METHOD_TEAM_SYNC_UNIT_CAPS);
         aiRefreshCountsMethod = method(aiControllerClass, Rw115Mappings.METHOD_AI_REFRESH_COUNTS);
         aiBaseRefreshCacheMethod = method(aiBaseZoneClass, Rw115Mappings.METHOD_AI_BASE_REFRESH_CACHE);
 
@@ -857,6 +925,8 @@ final class RwHandles {
         teamCreditsField = field(teamClass, Rw115Mappings.FIELD_TEAM_CREDITS);
         teamCreditsPrevField = field(teamClass, Rw115Mappings.FIELD_TEAM_CREDITS_PREV);
         teamCreditsChangeField = field(teamClass, Rw115Mappings.FIELD_TEAM_CREDITS_CHANGE);
+        teamAllianceGroupField = field(teamClass, Rw115Mappings.FIELD_TEAM_ALLIANCE_GROUP);
+        teamFogGridField = field(teamClass, Rw115Mappings.FIELD_TEAM_FOG_GRID);
         teamLastPingTimeField = field(teamClass, Rw115Mappings.FIELD_TEAM_LAST_PING_TIME);
         teamResourceTimerField = field(teamClass, Rw115Mappings.FIELD_TEAM_RESOURCE_TIMER);
         teamDefeatStartMsField = field(teamClass, Rw115Mappings.FIELD_TEAM_DEFEAT_START_MS);

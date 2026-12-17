@@ -31,6 +31,17 @@ final class TeamAiSidecarBridge {
         }
     }
 
+    static void syncTeamUnitCaps() {
+        if (!RwHandles.initialized || RwHandles.teamSyncUnitCapsMethod == null) {
+            return;
+        }
+        try {
+            RwHandles.teamSyncUnitCapsMethod.invoke(null);
+        } catch (Throwable t) {
+            TasLogger.error("Failed to sync Tick-0 team unit caps", t);
+        }
+    }
+
     static void syncUnlockedAiDifficulty(Object engine) {
         try {
             Object settings = RwHandles.settingsField.get(engine);

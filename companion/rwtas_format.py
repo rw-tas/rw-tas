@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -165,6 +165,23 @@ def checkpoints_dict_to_list(cps: Mapping[str, str]) -> list[dict[str, Any]]:
             pairs.append((t, sha))
     pairs.sort(key=lambda item: item[0])
     return [{"record": "checkpoint", "tick": t, "combinedSha256": sha} for t, sha in pairs]
+
+
+def format_command_units(uids: Sequence[Any] | None, tags: Sequence[Any] | None) -> str:
+    """Formats actor unit labels for UI display, falling back to `#id` for sparse/null `unitTags`."""
+    uid_list = list(uids or [])
+    tag_list = list(tags or [])
+    if not tag_list:
+        return ", ".join(str(u) for u in uid_list)
+    n = max(len(uid_list), len(tag_list))
+    parts: list[str] = []
+    for i in range(n):
+        t = tag_list[i] if i < len(tag_list) else None
+        if isinstance(t, str) and t:
+            parts.append(t)
+        elif i < len(uid_list):
+            parts.append(f"#{uid_list[i]}")
+    return ", ".join(parts)
 
 
 def summarize_command(cmd: dict[str, Any]) -> tuple[str, str, str]:

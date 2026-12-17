@@ -4,6 +4,7 @@ import rwtas.bridge.EngineBridge;
 import rwtas.core.SeekController;
 import rwtas.core.TasRuntime;
 import rwtas.core.TickController;
+import rwtas.core.UnitTrailBuffer;
 import rwtas.determinism.StateHasher;
 import rwtas.hud.HotkeyConfig;
 import rwtas.hud.SlickHudOverlay;
@@ -17,16 +18,20 @@ import rwtas.movie.TasCommand;
 import rwtas.movie.TasMovie;
 import rwtas.movie.UnitMetadata;
 import rwtas.replay.ReplayExporter;
+import rwtas.replay.ReplayImporter;
 import rwtas.savestate.GreenzoneBuffer;
 import rwtas.savestate.Savestate;
 import rwtas.savestate.SavestateManager;
 import rwtas.savestate.SavestateSidecar;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Package-internal main-thread JSON-RPC 2.0 dispatcher and state/movie snapshot builder
@@ -714,6 +719,43 @@ final class TasIpcDispatcher {
             res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
             return res;
         }
+        if ("memory.trails".equals(method)) {
+            requireInMatch(inMatch);
+            UnitTrailBuffer trails = runtime.getUnitTrailBuffer();
+            if (MinimalJson.getBoolean(params, "clear", false)) {
+                trails.clear();
+            }
+            String scope = MinimalJson.getString(params, "scope", "all");
+            int sinceTick = MinimalJson.getInt(params, "sinceTick", 0);
+            int maxPts = MinimalJson.getInt(params, "maxPointsPerUnit", 200);
+            int maxEvs = MinimalJson.getInt(params, "maxEvents", 300);
+            boolean includeEvents = MinimalJson.getBoolean(params, "includeEvents", true);
+            Set<Long> explicitIds = null;
+            List<Object> rawIds = MinimalJson.getArray(params, "unitIds");
+            if (rawIds != null && !rawIds.isEmpty()) {
+                explicitIds = new HashSet<Long>();
+                for (int i = 0; i < rawIds.size(); i++) {
+                    Object item = rawIds.get(i);
+                    if (item instanceof Number) {
+                        explicitIds.add(Long.valueOf(((Number) item).longValue()));
+                    }
+                }
+            }
+            int curTick = EngineBridge.getTick(engine);
+            int playerTeam = EngineBridge.getPlayerTeamId(engine);
+            Set<Long> selectedIds = EngineBridge.getSelectedUnitIds(engine);
+            return trails.buildTelemetryMap(
+                    curTick,
+                    scope,
+                    explicitIds,
+                    playerTeam,
+                    selectedIds,
+                    runtime.getMovieManager().getUnitTracker(),
+                    sinceTick,
+                    maxPts,
+                    maxEvs,
+                    includeEvents);
+        }
         if ("hash.capture".equals(method)) {
             requireInMatch(inMatch);
             StateHasher.Snapshot snap = StateHasher.capture(engine, runtime.getTasRng());
@@ -801,7 +843,126 @@ final class TasIpcDispatcher {
             exporter.abortExport("ipc_cancelled");
             return okMap("aborted", Boolean.TRUE);
         }
+        if ("replay.import".equals(method)) {
+            return handleReplayImport(params, engine, runtime, inMatch);
+        }
         throw new RpcException(-32601, "Method not found: " + method);
+    }
+
+    private static Map<String, Object> handleReplayImport(
+            Map<String, Object> params,
+            Object engine,
+            TasRuntime runtime,
+            boolean inMatch) throws RpcException {
+        String path = MinimalJson.getString(params, "path", null);
+        if (path == null || path.trim().isEmpty()) {
+            throw new RpcException(-32602, "Missing required 'path' to .replay file");
+        }
+        String outPath = MinimalJson.getString(params, "outputPath", null);
+        File outFile = (outPath != null && !outPath.trim().isEmpty()) ? new File(outPath.trim()) : null;
+        Integer playerTeam = MinimalJson.getNullableInt(params, "playerTeam");
+        boolean includeAllTeams = MinimalJson.getBoolean(params, "includeAllTeams", false);
+        boolean includeSystemCommands = MinimalJson.getBoolean(params, "includeSystemCommands", false);
+        boolean loadIntoAgent = MinimalJson.getBoolean(params, "loadIntoAgent", true);
+        boolean runLint = MinimalJson.getBoolean(params, "runLint", false);
+        boolean includeMovie = MinimalJson.getBoolean(params, "includeMovie", true);
+
+        ReplayImporter.ImportResult res;
+        try {
+            res = runtime.getReplayImporter().importReplay(
+                    new File(path.trim()), outFile, playerTeam, includeAllTeams, includeSystemCommands);
+        } catch (IOException ioe) {
+            throw new RpcException(-32005, "Replay import failed: " + ioe.getMessage());
+        }
+
+        boolean loaded = false;
+        boolean lintStarted = false;
+        boolean rewoundToTickZero = false;
+        boolean mapMismatch = false;
+        String mapMismatchWarning = null;
+        if (loadIntoAgent) {
+            MovieManager mm = runtime.getMovieManager();
+            if (res.outputFile != null) {
+                mm.setMovieFile(res.outputFile);
+            }
+            if (inMatch && engine != null) {
+                String currentMap = EngineBridge.getMapPath(engine);
+                String replayMap = res.parsed.mapPath;
+                if (currentMap != null && !currentMap.isEmpty()
+                        && replayMap != null && !replayMap.isEmpty()
+                        && !MovieManager.sameMapPath(currentMap, replayMap)) {
+                    mapMismatch = true;
+                    mapMismatchWarning = "Loaded map '" + currentMap + "' does not match replay map '"
+                            + replayMap + "'. Load '" + res.parsed.mapName
+                            + "' before playing or running Lint & Remap.";
+                }
+            }
+            mm.armLoadedMovie(inMatch ? engine : null, runtime.getTasRng(), res.getMovie(), MovieMode.PLAYBACK);
+            if (inMatch && engine != null && !mapMismatch) {
+                SavestateManager sm = runtime.getSavestateManager();
+                sm.getGreenzone().truncateAfter(0);
+                if (EngineBridge.getTick(engine) > 0) {
+                    Savestate anchor = sm.getTickZeroAnchor();
+                    if (anchor == null) {
+                        anchor = sm.getGreenzone().getExact(0);
+                    }
+                    if (anchor != null) {
+                        rewoundToTickZero = sm.restoreNow(
+                                engine,
+                                anchor,
+                                runtime.getTasRng(),
+                                runtime.getTickController(),
+                                true,
+                                runtime,
+                                true);
+                    }
+                }
+                if (EngineBridge.getTick(engine) == 0) {
+                    sm.captureTickZeroAnchor(engine, runtime.getTasRng());
+                }
+            }
+            loaded = true;
+            int importedCnt = res.getMovie().getTotalCommandCount();
+            int skippedOther = res.parsed.skippedOtherTeamCommands;
+            String toast;
+            if (mapMismatch) {
+                toast = "IMPORTED .replay (MAP MISMATCH: load " + res.parsed.mapName + ")";
+            } else if (res.parsed.includeAllTeams) {
+                toast = "IMPORTED .replay (" + importedCnt + " cmds, ALL teams)";
+            } else {
+                toast = "IMPORTED .replay: " + importedCnt + " player cmds"
+                        + (skippedOther > 0 ? (" (" + skippedOther + " AI filtered)") : "");
+            }
+            runtime.setStatusToast(toast);
+            if (runLint && inMatch && engine != null && !mapMismatch) {
+                MovieLinter.StartResult sr = runtime.getMovieLinter().start(
+                        engine,
+                        runtime,
+                        false,
+                        false,
+                        MovieLinter.DEFAULT_CHECKPOINT_INTERVAL,
+                        true,
+                        false,
+                        0);
+                lintStarted = sr.ok;
+            }
+        }
+
+        Map<String, Object> out = res.toTelemetryMap(includeMovie);
+        if (mapMismatchWarning != null) {
+            Object rawWarnings = out.get("warnings");
+            List<Object> warnList = new ArrayList<Object>();
+            if (rawWarnings instanceof List<?>) {
+                warnList.addAll((List<?>) rawWarnings);
+            }
+            warnList.add(0, mapMismatchWarning);
+            out.put("warnings", warnList);
+        }
+        out.put("loadedIntoAgent", Boolean.valueOf(loaded));
+        out.put("lintStarted", Boolean.valueOf(lintStarted));
+        out.put("rewoundToTickZero", Boolean.valueOf(rewoundToTickZero));
+        out.put("mapMismatch", Boolean.valueOf(mapMismatch));
+        return out;
     }
 
     private static Object handleHotkeys(
@@ -859,10 +1020,7 @@ final class TasIpcDispatcher {
             TasRuntime runtime) throws RpcException {
         SlickHudOverlay hud = runtime.getHudOverlay();
         if ("overlay.getConfig".equals(method)) {
-            Map<String, Object> out = new LinkedHashMap<String, Object>();
-            out.put("waypointOverlay", Boolean.valueOf(hud.isWaypointOverlayEnabled()));
-            out.put("lookaheadTicks", Integer.valueOf(hud.getWaypointOverlayLookaheadTicks()));
-            return out;
+            return buildOverlayConfigMap(hud);
         }
         if ("overlay.setConfig".equals(method)) {
             if (params != null && params.containsKey("waypointOverlay")) {
@@ -871,13 +1029,30 @@ final class TasIpcDispatcher {
             if (params != null && params.containsKey("lookaheadTicks")) {
                 hud.setWaypointOverlayLookaheadTicks(MinimalJson.getInt(params, "lookaheadTicks", 300));
             }
-            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            if (params != null && params.containsKey("attackRangeRings")) {
+                hud.setAttackRangeRingsEnabled(MinimalJson.getBoolean(params, "attackRangeRings", false));
+            }
+            if (params != null && params.containsKey("sightRangeRings")) {
+                hud.setSightRangeRingsEnabled(MinimalJson.getBoolean(params, "sightRangeRings", false));
+            }
+            if (params != null && params.containsKey("ringScope")) {
+                hud.setRingScope(MinimalJson.getString(params, "ringScope", "selected"));
+            }
+            Map<String, Object> out = buildOverlayConfigMap(hud);
             out.put("ok", Boolean.TRUE);
-            out.put("waypointOverlay", Boolean.valueOf(hud.isWaypointOverlayEnabled()));
-            out.put("lookaheadTicks", Integer.valueOf(hud.getWaypointOverlayLookaheadTicks()));
             return out;
         }
         throw new RpcException(-32601, "Method not found: " + method);
+    }
+
+    private static Map<String, Object> buildOverlayConfigMap(SlickHudOverlay hud) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("waypointOverlay", Boolean.valueOf(hud.isWaypointOverlayEnabled()));
+        out.put("lookaheadTicks", Integer.valueOf(hud.getWaypointOverlayLookaheadTicks()));
+        out.put("attackRangeRings", Boolean.valueOf(hud.isAttackRangeRingsEnabled()));
+        out.put("sightRangeRings", Boolean.valueOf(hud.isSightRangeRingsEnabled()));
+        out.put("ringScope", hud.getRingScope());
+        return out;
     }
 
     static boolean isMultiplayerLocked(Object engine, TasRuntime runtime) {
@@ -916,10 +1091,7 @@ final class TasIpcDispatcher {
         out.put("seeking", seekMap);
         out.put("lint", runtime.getMovieLinter().buildStatusSummary());
         out.put("health", runtime.getHookHealth().toTelemetryMap());
-        Map<String, Object> ovlyMap = new LinkedHashMap<String, Object>();
-        ovlyMap.put("waypointOverlay", Boolean.valueOf(runtime.getHudOverlay().isWaypointOverlayEnabled()));
-        ovlyMap.put("lookaheadTicks", Integer.valueOf(runtime.getHudOverlay().getWaypointOverlayLookaheadTicks()));
-        out.put("overlay", ovlyMap);
+        out.put("overlay", buildOverlayConfigMap(runtime.getHudOverlay()));
         return out;
     }
 

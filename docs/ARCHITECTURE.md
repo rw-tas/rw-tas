@@ -1,6 +1,6 @@
 # RW-TAS Architecture & Safety Design
 
-> **Clean-Room Technical Overview** for **RW-TAS v1.1** (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0).
+> **Clean-Room Technical Overview** for **RW-TAS v1.2** (`Copyright (C) 2026 RW-TAS Contributors`, GPL-3.0).
 > This document describes RW-TAS's runtime architecture, cross-architecture determinism guarantees, main-thread IPC protocol, and defense-in-depth Python scripting sandbox. It intentionally contains zero game source code, zero game assets, and zero obfuscated binary symbol tables.
 
 ---
@@ -27,7 +27,7 @@ flowchart TD
         MOV["MovieManager, UnitTracker & MovieLinter (.rwtas)"]
         SS["SavestateManager, SavestateSidecar & GreenzoneBuffer"]
         DET["Determinism Guard (strictfp TasRng & Sync Lockstep Pathing)"]
-        EXP["Streaming Native .replay Exporter"]
+        EXP["Streaming Native .replay Exporter & Importer"]
         IPC["Loopback WebSocket Server (127.0.0.1, Main-Thread Drained)"]
     end
 
@@ -77,7 +77,7 @@ RW-TAS is strictly an offline singleplayer speedrunning and analysis tool. A mul
    - **Simulation & AI Hooks (`EngineHooks`):** Immediately fall through to unmodified vanilla behavior (`dt` untouched, vanilla RNG untouched, no autosave suppression, no cosmetic canonicalization, no command interception).
    - **Hotkeys & HUD (`HotkeyManager`, `SlickHudOverlay`):** Ignore and pass through every key event (`F1`–`F12`, stepping, speed, rewind) and suppress all HUD drawing.
    - **Savestates, Command Injection & Memory Watch:** `SavestateManager`, `CommandBridge.enqueuePlayerCommand`, and `TelemetryBridge` independently refuse execution outside an eligible singleplayer match.
-   - **IPC Server (`TasIpcDispatcher`, `TasIpcServer`):** Rejects every control, savestate, Memory Watch (`memory.units`, `memory.teams`), hash, seek, movie, replay, and telemetry subscription RPC with JSON-RPC error `-32010` (`"RW-TAS is strictly disabled in multiplayer"`). Safe status probes (`ping`, `state.get`) return zeroed match fields with `multiplayerLocked: true` so TAStudio displays an explicit lockout banner.
+   - **IPC Server (`TasIpcDispatcher`, `TasIpcServer`):** Rejects every control, savestate, Memory Watch (`memory.units`, `memory.teams`, `memory.map`, `memory.trails`), hash, seek, movie, replay (`replay.exportMovie`, `replay.import`), hotkey, overlay, and telemetry subscription RPC with JSON-RPC error `-32010` (`"RW-TAS is strictly disabled in multiplayer"`). Safe status probes (`ping`, `state.get`) return zeroed match fields with `multiplayerLocked: true` so TAStudio displays an explicit lockout banner.
 
 ### RW Version & Hook-Health Fail-Fast Guard (`HookHealth`)
 If RW-TAS is launched against an unsupported Rusted Warfare build, `HookHealth` detects incompatibilities immediately instead of failing silently:
@@ -105,7 +105,8 @@ Steam Rusted Warfare ships both a **64-bit JVM (`jvm64`, Java 13 `amd64`)** and 
 ### Exact-Tick Seeking, Partial Greenzone Preservation & Linting
 - **Exact-Tick Seek (`SeekController`):** Loads the nearest valid Greenzone snapshot (or automatic Tick-0 Anchor) at or before `targetTick` without truncating future movie commands or valid future snapshots, fast-forwards in Turbo with exact per-frame tick capping, optionally auto-dismisses mission briefings, and pauses on the exact target tick (or Victory/Defeat tick).
 - **Partial Greenzone Preservation:** Editing commands via `movie.replaceAll` computes the exact earliest differing tick (`TasMovie.findEarliestDiffTick`) server-side and invalidates only snapshots strictly after that tick — keeping earlier Greenzone states intact for rapid TAStudio iteration and optimizer trials.
-- **Symbolic Unit Tracking & Movie Linting (`UnitTracker`, `MovieLinter`):** Tracks unit creation metadata (`builder#1`, `heavyTank#2`, ...) alongside numeric Unit IDs. Dry-run verification replays from Tick 0 in Turbo, classifies shifted/pre-spawn/dead/missing actors and targets, verifies periodic SHA-256 checkpoints, and offers one-click remapping without mutating the movie until applied.
+- **Symbolic Unit Tracking, Untagged Replay Remapping & Movie Linting (`UnitTracker`, `MovieLinter`, `ReplayImporter`):** Tracks unit creation metadata (`builder#1`, `heavyTank#2`, ...) alongside numeric Unit IDs. Dry-run verification replays from Tick 0 in Turbo, classifies shifted/pre-spawn/dead/missing actors and targets, infers intent for untagged vanilla `.replay` imports (maintaining same-tick multi-command actor consistency, dead sticky-remap isolation, and team-aware metadata matching), verifies periodic SHA-256 checkpoints, and offers one-click remapping with automatic `unitTags` backfilling without mutating the movie until applied. Mid-match `.replay` imports automatically rewind to Tick 0 with a refreshed Tick-0 Anchor and guard against wrong-map mismatches.
+- **Read-Only Unit Trajectory & Combat Trail Buffer (`UnitTrailBuffer`):** Samples mobile unit positions at a fixed tick cadence alongside combat damage/kill hotspots into an architecture-capped ring buffer (64-bit: `60k` pts / `2,000` events; 32-bit: `15k` pts / `500` events; disabled in multiplayer and automated verify modes). All points and events strictly after `loadedTick` are pruned automatically on savestate reload, Greenzone rewind, or Tick-0 Anchor rewind.
 
 ### Automated Verification Pipeline (`scripts/verify-all.ps1` & `scripts/verify-roster.ps1`)
 Every engine hook or determinism change is gated on **both** 64-bit and 32-bit JVMs with strict `64-bit == 32-bit` SHA-256 parity:
@@ -149,15 +150,16 @@ sequenceDiagram
   - Simulation Control: `control.pause`, `control.resume`, `control.togglePause`, `control.step`, `control.setSpeed`, `control.setTurbo`, `control.dismissModal`
   - Savestates & Seeking: `savestate.saveSlot`, `savestate.loadSlot`, `savestate.rewindGreenzone`, `savestate.rewindTickZero`, `savestate.loadGreenzoneTick`, `savestate.captureGreenzone`, `seek.toTick`, `seek.cancel`
   - Movie & Linting: `movie.get`, `movie.setMode`, `movie.startRecording`, `movie.save`, `movie.load`, `movie.addCommand`, `movie.addCommands`, `movie.updateCommand`, `movie.deleteCommand`, `movie.shiftCommands`, `movie.replaceAll`, `movie.clearStaged`, `movie.verify`, `movie.remap`, `movie.lintReport`, `movie.applyLint`, `movie.lintCancel`
-  - Read-Only Inspection, Configuration & Export: `memory.units`, `memory.teams`, `memory.map`, `hash.capture` (with optional `includeDump` & `includeSidecar`), `hotkeys.get`, `hotkeys.set`, `overlay.getConfig`, `overlay.setConfig`, `replay.exportMovie`, `replay.abortExport`
-  - **Strictly Multiplayer-Locked:** All mutating, telemetry, hotkey, and overlay endpoints return JSON-RPC `-32010` whenever `multiplayerLocked` is active.
+  - Read-Only Inspection, Configuration, Import & Export: `memory.units` (with read-only `canAttack`, `attackRange`, `sightRange`, `fogVisible`, `isEnemy`), `memory.teams`, `memory.map`, `memory.trails` (architecture-capped trajectory & combat hotspot ring buffer pruned on savestate/Greenzone reload), `hash.capture` (with optional `includeDump` & `includeSidecar`), `hotkeys.get`, `hotkeys.set`, `overlay.getConfig`, `overlay.setConfig` (waypoints + fog-of-war-respecting in-game tactical rings), `replay.import`, `replay.exportMovie`, `replay.abortExport`
+  - **Strictly Multiplayer-Locked:** All mutating, telemetry, hotkey, overlay, and replay endpoints return JSON-RPC `-32010` whenever `multiplayerLocked` is active.
+  - **Read-Only In-Game Fog-of-War Guarantee:** Tactical attack/sight rings drawn in the in-game Slick2D overlay read team fog-grid cells strictly without mutating engine scratch fields and **never** draw enemy rings for units hidden under Fog of War.
 
 ---
 
 ## 5. Python Companion Design & AST + Runtime Script Sandbox
 
 The TAStudio Companion (`companion/`) is built purely on **Python 3.10+ stdlib + Tkinter/ttk** with zero third-party runtime dependencies:
-- **Modular UI Composition (`companion/ui/`):** `TaStudioApp` composes focused mixins (`TimelineMixin`, `MinimapMixin`, `BranchesMixin`, `OptimizerMixin`, `LintMixin`), modal dialogs (`CommandEditorDialog`, `BranchDiffDialog`, `LaunchSettingsDialog`, `PreferencesDialog`), pure ASCII numeric keystroke validators (`validators.py`), persistent preferences (`preferences.py`), and a bounded 100-entry cross-seed `TimelineUndoStack` (`undo_history.py`).
+- **Modular UI Composition (`companion/ui/`):** `TaStudioApp` composes focused mixins (`TimelineMixin`, `MinimapMixin`, `BranchesMixin`, `OptimizerMixin`, `LintMixin`), a full-width wrapping semantic notification banner (`OK` / `WARN` / `INFO`, collapsing to `0px` when dismissed), modal dialogs (`CommandEditorDialog`, `ImportReplayDialog`, `BranchDiffDialog`, `LaunchSettingsDialog`, `PreferencesDialog`), pure ASCII numeric keystroke validators (`validators.py`), persistent preferences (`preferences.py`), CLI replay conversion (`import_replay.py`), and a bounded 100-entry cross-seed `TimelineUndoStack` (`undo_history.py`).
 - **Cross-Platform One-Click Launcher (`companion/launcher.py`):** Auto-detects Steam libraries on Windows (Registry + `libraryfolders.vdf`) and Linux / Steam Deck (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak Steam, `/run/media/mmcblk0p1`), locates `rw-tas-agent.jar`, spawns RW's bundled JVM with `-javaagent` and platform-appropriate classpath/native library paths, and powers both interactive launches and `ParallelWorkerPool` (`companion/parallel_optimizer.py`) / `desync_bisector.py` silent worker pools.
 
 ### Defense-in-Depth Script Sandbox (`companion/scripting.py` & `companion/script_ide.py`)

@@ -15,6 +15,7 @@ class LintMixin:
     """Provides the Lint & Remap tab, dry-run verify, report rendering, and one-click apply."""
 
     notebook: ttk.Notebook
+    lint_tab: ttk.Frame
     _ui_queue: queue.Queue[tuple[str, Any]]
     client: RwTasClient | None
     var_toast: tk.StringVar
@@ -41,6 +42,7 @@ class LintMixin:
 
     def _build_lint_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=6)
+        self.lint_tab = tab
         self.notebook.add(tab, text="Lint & Remap")
 
         bar = ttk.Frame(tab)
@@ -246,14 +248,18 @@ class LintMixin:
         completed = bool(report.get("completed", False))
         applied = bool(report.get("applied", False))
         remappable = int(report.get("remappableCount", 0))
+        tags_backfilled = int(report.get("tagsBackfilledCount", 0))
         cp_count = int(report.get("checkpointCheckedCount", 0))
         cp_bad = int(report.get("checkpointMismatchCount", 0))
-        can_apply = completed and not applied and (remappable > 0 or (self.var_lint_write_cp.get() and cp_count > 0))
+        can_apply = completed and not applied and (
+            remappable > 0 or tags_backfilled > 0 or (self.var_lint_write_cp.get() and cp_count > 0)
+        )
         self.btn_lint_apply.configure(state="normal" if can_apply else "disabled")
         tag = "APPLIED" if applied else ("DONE" if completed else "CANCELLED")
+        tags_txt = f" | Tags: +{tags_backfilled}" if tags_backfilled > 0 else ""
         self.var_lint_status.set(
             f"[{tag}] Checked {report.get('commandsChecked', 0)} cmds (0 -> T{report.get('endTick', 0)}) in "
-            f"{report.get('elapsedMs', 0)} ms | Issues: {len(issues)} (Remappable: {remappable}) | "
+            f"{report.get('elapsedMs', 0)} ms | Issues: {len(issues)} (Remappable: {remappable}){tags_txt} | "
             f"Checkpoints: {cp_count} (Mismatches: {cp_bad})"
         )
 

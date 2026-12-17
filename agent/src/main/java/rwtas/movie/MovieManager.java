@@ -143,6 +143,8 @@ public final class MovieManager {
     private int commandsPlayed;
     private int blockedPlayerCommands;
     private int unitShiftWarnings;
+    private int lintOverrideTick = -1;
+    private List<TasCommand> lintOverrideCommands;
 
     public MovieManager(TasConfig config) {
         this(config, EngineAccessor.LIVE);
@@ -203,6 +205,16 @@ public final class MovieManager {
         return activeMovie != null ? activeMovie.getTotalCommandCount() : 0;
     }
 
+    public synchronized void setLintTickOverrides(int tick, List<TasCommand> commands) {
+        this.lintOverrideTick = tick;
+        this.lintOverrideCommands = commands != null ? new ArrayList<TasCommand>(commands) : null;
+    }
+
+    public synchronized void clearLintTickOverrides() {
+        this.lintOverrideTick = -1;
+        this.lintOverrideCommands = null;
+    }
+
     public synchronized boolean isActive() {
         return mode != MovieMode.OFF && activeMovie != null;
     }
@@ -225,6 +237,7 @@ public final class MovieManager {
         blockedPlayerCommands = 0;
         unitShiftWarnings = 0;
         movieEndNotified = false;
+        clearLintTickOverrides();
 
         String currentMap = engine != null ? accessor.getMapPath(engine) : "";
 
@@ -508,7 +521,14 @@ public final class MovieManager {
     }
 
     private void injectRecordedCommands(Object engine, List<Object> pending, List<Object> aiCommands, int tick) {
-        List<TasCommand> scripted = activeMovie.getCommandsAtTick(tick);
+        List<TasCommand> scripted;
+        if (lintOverrideTick == tick && lintOverrideCommands != null) {
+            scripted = lintOverrideCommands;
+            lintOverrideTick = -1;
+            lintOverrideCommands = null;
+        } else {
+            scripted = activeMovie.getCommandsAtTick(tick);
+        }
         pending.clear();
         pending.addAll(aiCommands);
         if (scripted.isEmpty()) {
@@ -586,6 +606,7 @@ public final class MovieManager {
      * the active movie is never truncated and rerecord count is not incremented.
      */
     public synchronized void onSavestateLoaded(Object engine, int restoredTick, TasRuntime runtime, boolean preserveMovie) {
+        clearLintTickOverrides();
         if (engine != null) {
             unitTracker.resyncAfterSavestateLoad(accessor.listLiveUnits(engine), restoredTick);
         }
@@ -793,7 +814,7 @@ public final class MovieManager {
         }
     }
 
-    private static boolean sameMapPath(String a, String b) {
+    public static boolean sameMapPath(String a, String b) {
         if (a == null || b == null || a.isEmpty() || b.isEmpty()) {
             return false;
         }

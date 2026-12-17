@@ -41,6 +41,8 @@ public final class TasConfig {
     private final int ipcPort;
     private final String hotkeysFilePath;
     private final String hotkeyPreset;
+    private final boolean trailBufferEnabled;
+    private final int trailSampleIntervalTicks;
 
     private TasConfig(
             boolean enabled,
@@ -73,7 +75,9 @@ public final class TasConfig {
             long greenzoneMaxMemoryBytes,
             int ipcPort,
             String hotkeysFilePath,
-            String hotkeyPreset) {
+            String hotkeyPreset,
+            boolean trailBufferEnabled,
+            int trailSampleIntervalTicks) {
         this.enabled = enabled;
         this.startPaused = startPaused;
         this.suppressAutosave = suppressAutosave;
@@ -105,6 +109,8 @@ public final class TasConfig {
         this.ipcPort = ipcPort;
         this.hotkeysFilePath = hotkeysFilePath;
         this.hotkeyPreset = hotkeyPreset;
+        this.trailBufferEnabled = trailBufferEnabled;
+        this.trailSampleIntervalTicks = trailSampleIntervalTicks;
     }
 
     public static TasConfig load(String agentArgs) {
@@ -160,6 +166,10 @@ public final class TasConfig {
         int ipcPort = parseInt(getPropOrArg("rwtas.ipcPort", "ipcPort", args), defaultIpcPort);
         String hotkeysFile = getPropOrArg("rwtas.hotkeysFile", "hotkeysFile", args);
         String hotkeyPreset = getPropOrArg("rwtas.hotkeyPreset", "hotkeyPreset", args);
+        int trailInterval = parseInt(
+                getPropOrArg("rwtas.trailSampleInterval", "trailSampleInterval", args),
+                UnitTrailBuffer.DEFAULT_SAMPLE_INTERVAL_TICKS);
+        boolean trailEnabled = !defaultSuppressSettingsSave && trailInterval > 0;
 
         return new TasConfig(
                 enabled,
@@ -192,7 +202,9 @@ public final class TasConfig {
                 Math.max(1L, (long) gzMaxMb) * 1024L * 1024L,
                 Math.max(0, ipcPort),
                 hotkeysFile,
-                hotkeyPreset);
+                hotkeyPreset,
+                trailEnabled,
+                Math.max(0, trailInterval));
     }
 
     private static java.util.Map<String, String> parseAgentArgs(String agentArgs) {
@@ -382,5 +394,13 @@ public final class TasConfig {
 
     public String getHotkeyPreset() {
         return hotkeyPreset;
+    }
+
+    public boolean isTrailBufferEnabled() {
+        return trailBufferEnabled;
+    }
+
+    public int getTrailSampleIntervalTicks() {
+        return trailSampleIntervalTicks;
     }
 }

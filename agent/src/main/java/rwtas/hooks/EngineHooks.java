@@ -98,6 +98,13 @@ public final class EngineHooks {
                 }
                 boolean preserveGz = rt.getSeekController().isActive() || rt.getMovieLinter().isActive();
                 rt.getSavestateManager().onAfterSimTick(gameLogic, rt.getTasRng(), preserveGz);
+                if (rt.getUnitTrailBuffer().isEnabled()) {
+                    int afterTick = EngineBridge.getTick(gameLogic);
+                    if (rt.getUnitTrailBuffer().shouldSampleAtTick(afterTick)) {
+                        rt.getUnitTrailBuffer().recordSample(
+                                afterTick, EngineBridge.captureUnitTrailSamples(gameLogic));
+                    }
+                }
                 rt.getSeekController().onAfterSimTick(gameLogic, rt);
                 rt.getMovieLinter().onAfterSimTick(gameLogic, rt);
             }
@@ -247,6 +254,7 @@ public final class EngineHooks {
         EngineBridge.enforceSynchronousPathfinding(gameLogic);
         EngineBridge.resetPathRequestIdCounter();
         EngineBridge.syncUnlockedAiDifficulty(gameLogic);
+        EngineBridge.syncTeamUnitCaps();
 
         if (cfg.isAutoDismissBriefing()) {
             EngineBridge.clearModalOpen(gameLogic);
@@ -257,6 +265,11 @@ public final class EngineHooks {
         rt.getSeekController().resetForNewLevel();
         rt.getMovieLinter().resetForNewLevel();
         rt.getSavestateManager().resetForNewLevel();
+        rt.getUnitTrailBuffer().resetForNewLevel();
+        if (rt.getUnitTrailBuffer().isEnabled()) {
+            rt.getUnitTrailBuffer().recordSample(
+                    EngineBridge.getTick(gameLogic), EngineBridge.captureUnitTrailSamples(gameLogic));
+        }
         rt.getTickController().resetForNewLevel(cfg.isStartPaused());
         rt.getMovieManager().onLevelLoaded(gameLogic, cfg, rt.getTasRng());
         rt.getVerifier().onLevelLoaded(gameLogic, rt.getTickController());

@@ -24,6 +24,11 @@ import java.util.Map;
 public final class WaypointOverlayRenderer {
 
     private static final int MAX_OVERLAY_COMMANDS = 64;
+    private static final int MAX_OVERLAY_RINGS = 120;
+
+    public static final String RING_SCOPE_SELECTED = "selected";
+    public static final String RING_SCOPE_ENEMIES = "enemies";
+    public static final String RING_SCOPE_ALL_COMBAT = "all_combat";
 
     private Object moveColor;
     private Object attackColor;
@@ -32,7 +37,59 @@ public final class WaypointOverlayRenderer {
     private Object stagedColor;
     private Object labelBgColor;
     private Object labelTextColor;
+    private Object friendlyAttackRingColor;
+    private Object enemyAttackRingColor;
+    private Object friendlySightRingColor;
+    private Object enemySightRingColor;
     private boolean colorsInit;
+
+    /** Normalizes a tactical ring scope string into {@code selected}, {@code enemies}, or {@code all_combat}. */
+    public static String normalizeRingScope(String raw) {
+        if (raw == null) {
+            return RING_SCOPE_SELECTED;
+        }
+        String low = raw.trim().toLowerCase(Locale.ROOT);
+        if (RING_SCOPE_ENEMIES.equals(low) || "enemy".equals(low) || "enemy_threats".equals(low)) {
+            return RING_SCOPE_ENEMIES;
+        }
+        if (RING_SCOPE_ALL_COMBAT.equals(low) || "all".equals(low) || "combat".equals(low)) {
+            return RING_SCOPE_ALL_COMBAT;
+        }
+        return RING_SCOPE_SELECTED;
+    }
+
+    /**
+     * Pure scope & Fog-of-War visibility predicate for in-game Slick2D tactical rings.
+     * Enemy threat/sight rings STRICTLY respect Fog of War ({@code unit.fogVisible == true}).
+     */
+    public static boolean shouldDrawHudRingForUnit(
+            EngineBridge.TacticalUnitRing unit,
+            String scope,
+            boolean isAttackRing) {
+        if (unit == null) {
+            return false;
+        }
+        if (isAttackRing) {
+            if (!unit.canAttack || unit.attackRange <= 0.0f) {
+                return false;
+            }
+        } else if (unit.sightRange <= 0.0f) {
+            return false;
+        }
+        // Strict Fog of War enforcement for in-game HUD: never reveal hidden enemy units.
+        if (unit.isEnemy && !unit.fogVisible) {
+            return false;
+        }
+        String norm = normalizeRingScope(scope);
+        if (RING_SCOPE_SELECTED.equals(norm)) {
+            return unit.selected;
+        }
+        if (RING_SCOPE_ENEMIES.equals(norm)) {
+            return unit.isEnemy;
+        }
+        // RING_SCOPE_ALL_COMBAT
+        return !unit.isNeutral && unit.canAttack && unit.attackRange > 0.0f;
+    }
 
     /** Projects world X coordinate to Slick2D screen pixel X using RW's exact camera transform. */
     public static float worldToScreenX(float worldX, float camSnapX, float effectiveZoom) {
@@ -115,18 +172,42 @@ public final class WaypointOverlayRenderer {
     }
 
     public void render(Object graphics, Object engine, TasRuntime runtime, int lookaheadTicks) {
+        render(graphics, engine, runtime, true, lookaheadTicks, false, false, RING_SCOPE_SELECTED);
+    }
+
+    public void render(
+            Object graphics,
+            Object engine,
+            TasRuntime runtime,
+            boolean drawWaypoints,
+            int lookaheadTicks,
+            boolean drawAttackRings,
+            boolean drawSightRings,
+            String ringScope) {
         if (graphics == null || engine == null || runtime == null || runtime.isMultiplayerLocked()) {
             return;
         }
         if (!EngineBridge.isInTasEligibleMatch(engine)) {
             return;
         }
+        if (!drawWaypoints && !drawAttackRings && !drawSightRings) {
+            return;
+        }
+
         MovieManager mm = runtime.getMovieManager();
         TasMovie movie = mm.getActiveMovie();
         int curTick = EngineBridge.getTick(engine);
-        List<TasCommand> upcoming = collectUpcomingCommands(movie, curTick, lookaheadTicks, MAX_OVERLAY_COMMANDS);
-        List<TasCommand> staged = captureStagedPlayerCommandsReadOnly(engine, curTick, mm.getUnitTracker());
-        if (upcoming.isEmpty() && staged.isEmpty()) {
+        List<TasCommand> upcoming = drawWaypoints
+                ? collectUpcomingCommands(movie, curTick, lookaheadTicks, MAX_OVERLAY_COMMANDS)
+                : new ArrayList<TasCommand>();
+        List<TasCommand> staged = drawWaypoints
+                ? captureStagedPlayerCommandsReadOnly(engine, curTick, mm.getUnitTracker())
+                : new ArrayList<TasCommand>();
+        List<EngineBridge.TacticalUnitRing> ringUnits = (drawAttackRings || drawSightRings)
+                ? EngineBridge.captureTacticalRingUnits(engine)
+                : new ArrayList<EngineBridge.TacticalUnitRing>();
+
+        if (upcoming.isEmpty() && staged.isEmpty() && ringUnits.isEmpty()) {
             return;
         }
 
@@ -137,30 +218,95 @@ public final class WaypointOverlayRenderer {
         float viewW = EngineBridge.getCameraPlayViewWidth(engine);
         float viewH = EngineBridge.getCameraPlayViewHeight(engine);
 
-        List<UnitTracker.LiveUnitInfo> liveUnits = EngineBridge.listLiveUnits(engine);
-        Map<Long, UnitTracker.LiveUnitInfo> liveById = new HashMap<Long, UnitTracker.LiveUnitInfo>(liveUnits.size() * 2);
-        for (int i = 0; i < liveUnits.size(); i++) {
-            UnitTracker.LiveUnitInfo u = liveUnits.get(i);
-            if (u != null) {
-                liveById.put(Long.valueOf(u.unitId), u);
+        Map<Long, UnitTracker.LiveUnitInfo> liveById = null;
+        if (!upcoming.isEmpty() || !staged.isEmpty()) {
+            List<UnitTracker.LiveUnitInfo> liveUnits = EngineBridge.listLiveUnits(engine);
+            liveById = new HashMap<Long, UnitTracker.LiveUnitInfo>(liveUnits.size() * 2 + 1);
+            for (int i = 0; i < liveUnits.size(); i++) {
+                UnitTracker.LiveUnitInfo u = liveUnits.get(i);
+                if (u != null) {
+                    liveById.put(Long.valueOf(u.unitId), u);
+                }
             }
         }
 
         Object savedFont = SlickGraphicsBridge.pushAndReset(graphics);
         try {
-            SlickGraphicsBridge.setLineWidth(graphics, 2.0f);
-            for (int i = 0; i < upcoming.size(); i++) {
-                drawCommandOverlay(
-                        graphics, upcoming.get(i), curTick, false, liveById, camSnapX, camSnapY, effZoom, viewW, viewH);
+            if ((drawAttackRings || drawSightRings) && !ringUnits.isEmpty()) {
+                renderTacticalRings(
+                        graphics,
+                        ringUnits,
+                        drawAttackRings,
+                        drawSightRings,
+                        normalizeRingScope(ringScope),
+                        camSnapX,
+                        camSnapY,
+                        effZoom,
+                        viewW,
+                        viewH);
             }
-            for (int i = 0; i < staged.size(); i++) {
-                drawCommandOverlay(
-                        graphics, staged.get(i), curTick, true, liveById, camSnapX, camSnapY, effZoom, viewW, viewH);
+            if (!upcoming.isEmpty() || !staged.isEmpty()) {
+                SlickGraphicsBridge.setLineWidth(graphics, 2.0f);
+                for (int i = 0; i < upcoming.size(); i++) {
+                    drawCommandOverlay(
+                            graphics, upcoming.get(i), curTick, false, liveById, camSnapX, camSnapY, effZoom, viewW, viewH);
+                }
+                for (int i = 0; i < staged.size(); i++) {
+                    drawCommandOverlay(
+                            graphics, staged.get(i), curTick, true, liveById, camSnapX, camSnapY, effZoom, viewW, viewH);
+                }
             }
         } finally {
             SlickGraphicsBridge.resetLineWidth(graphics);
             SlickGraphicsBridge.pop(graphics, savedFont);
         }
+    }
+
+    private void renderTacticalRings(
+            Object graphics,
+            List<EngineBridge.TacticalUnitRing> units,
+            boolean drawAttackRings,
+            boolean drawSightRings,
+            String normScope,
+            float camSnapX,
+            float camSnapY,
+            float effZoom,
+            float viewW,
+            float viewH) {
+        SlickGraphicsBridge.setLineWidth(graphics, 1.5f);
+        int drawn = 0;
+        for (int i = 0; i < units.size() && drawn < MAX_OVERLAY_RINGS; i++) {
+            EngineBridge.TacticalUnitRing u = units.get(i);
+            float sx = worldToScreenX(u.x, camSnapX, effZoom);
+            float sy = worldToScreenY(u.y, camSnapY, effZoom);
+
+            if (drawSightRings && shouldDrawHudRingForUnit(u, normScope, false)) {
+                float sr = u.sightRange * effZoom;
+                if (sr >= 4.0f && !isRingOffPlayViewport(sx, sy, sr, viewW, viewH)) {
+                    SlickGraphicsBridge.setColor(graphics, u.isEnemy ? enemySightRingColor : friendlySightRingColor);
+                    SlickGraphicsBridge.drawOval(graphics, sx - sr, sy - sr, sr * 2.0f, sr * 2.0f);
+                    drawn++;
+                }
+            }
+            if (drawn >= MAX_OVERLAY_RINGS) {
+                break;
+            }
+            if (drawAttackRings && shouldDrawHudRingForUnit(u, normScope, true)) {
+                float ar = u.attackRange * effZoom;
+                if (ar >= 4.0f && !isRingOffPlayViewport(sx, sy, ar, viewW, viewH)) {
+                    SlickGraphicsBridge.setColor(graphics, u.isEnemy ? enemyAttackRingColor : friendlyAttackRingColor);
+                    SlickGraphicsBridge.drawOval(graphics, sx - ar, sy - ar, ar * 2.0f, ar * 2.0f);
+                    drawn++;
+                }
+            }
+        }
+    }
+
+    private static boolean isRingOffPlayViewport(float sx, float sy, float sr, float viewW, float viewH) {
+        if (viewW <= 1.0f || viewH <= 1.0f) {
+            return false;
+        }
+        return (sx + sr) < 0.0f || (sx - sr) > viewW || (sy + sr) < 0.0f || (sy - sr) > viewH;
     }
 
     private void drawCommandOverlay(
@@ -327,6 +473,10 @@ public final class WaypointOverlayRenderer {
         stagedColor = SlickGraphicsBridge.newColor(1.0f, 0.86f, 0.28f, 0.95f);
         labelBgColor = SlickGraphicsBridge.newColor(0.05f, 0.07f, 0.10f, 0.78f);
         labelTextColor = SlickGraphicsBridge.newColor(0.95f, 0.97f, 1.0f, 1.0f);
+        friendlyAttackRingColor = SlickGraphicsBridge.newColor(0.30f, 0.85f, 1.0f, 0.55f);
+        enemyAttackRingColor = SlickGraphicsBridge.newColor(1.0f, 0.25f, 0.25f, 0.65f);
+        friendlySightRingColor = SlickGraphicsBridge.newColor(0.45f, 0.92f, 0.60f, 0.38f);
+        enemySightRingColor = SlickGraphicsBridge.newColor(1.0f, 0.68f, 0.25f, 0.42f);
         colorsInit = true;
     }
 }

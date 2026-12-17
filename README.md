@@ -18,7 +18,7 @@ A standalone JVM `-javaagent` Tool-Assisted Speedrun (TAS) framework and externa
 ## Quick Start (Windows & Linux / Steam Deck)
 
 ### Option A: Windows Portable Release (Recommended — No Python or Java Install Required)
-1. Download **`RW-TAS-v1.1.1-Windows-Portable.zip`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder (for example, `C:\Games\RW-TAS\`).
+1. Download **`RW-TAS-v1.2.0-Windows-Portable.zip`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder (for example, `C:\Games\RW-TAS\`).
 2. Double-click **`Launch-RW-TAS.bat`** to open **RW-TAS Studio**.
 3. Click **`Launch RW`** in the top-left corner:
    - RW-TAS automatically detects your Steam Rusted Warfare v1.15 folder across primary and secondary Steam libraries (or opens **Setup...** so you can browse to the folder containing `game-lib.jar` once).
@@ -26,22 +26,22 @@ A standalone JVM `-javaagent` Tool-Assisted Speedrun (TAS) framework and externa
 4. Start any **Campaign**, **Skirmish**, or **Survival** singleplayer mission!
 
 ### Option B: Linux / Steam Deck Release (`.tar.gz`)
-1. Download **`RW-TAS-v1.1.1-Linux.tar.gz`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder:
+1. Download **`RW-TAS-v1.2.0-Linux.tar.gz`** from the GitHub Releases page and extract it anywhere **outside** your Steam Rusted Warfare folder:
    ```bash
-   tar xzf RW-TAS-v1.1.1-Linux.tar.gz
-   cd RW-TAS-v1.1.1-Linux
+   tar xzf RW-TAS-v1.2.0-Linux.tar.gz
+   cd RW-TAS-v1.2.0-Linux
    ./Launch-RW-TAS.sh
    ```
    *(Requires Python `3.10+` with Tkinter; on minimal Debian/Ubuntu/WSL2 installs run `sudo apt install -y python3-tk x11-xserver-utils` once.)*
 2. Click **`Launch RW`** — RW-TAS auto-detects native Steam / Flatpak / Steam Deck libraries and runs RW's bundled `jvm-linux/bin/java` with `LD_LIBRARY_PATH` configured automatically.
 
 ### Option C: Lite Release (Windows/Cross-Platform With System Python 3.10+ & Tkinter)
-1. Download **`RW-TAS-v1.1.1-Lite.zip`** (< 1 MB) and extract it outside your Steam folder.
+1. Download **`RW-TAS-v1.2.0-Lite.zip`** (< 1 MB) and extract it outside your Steam folder.
 2. Double-click **`Launch-RW-TAS-Lite.bat`** (Windows) or run **`./Launch-RW-TAS.sh`** (Linux) and click **`Launch RW`**.
 
 ### Option D: Build & Run From Source
 Requirements:
-- **Steam Rusted Warfare v1.15** (Windows PC, accessed strictly read-only)
+- **Steam Rusted Warfare v1.15** (Windows PC or Linux / Steam Deck, accessed strictly read-only)
 - **JDK 17** (`JAVA_HOME`) for building with Gradle (`--release 8` bytecode supports both RW's bundled 64-bit Java 13 and 32-bit Java 8 JVMs)
 - **Python 3.10+** with Tkinter (zero third-party runtime pip dependencies)
 
@@ -66,8 +66,8 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 - **In-RAM Savestates & Rolling Greenzone:** 6 manual slots (`Shift+F1`–`F6` / `F1`–`F6`), automatic Tick-0 Anchor (`Shift+Backspace`), and rolling Greenzone snapshots (`Backspace`) with exact-tick seeking and automatic Greenzone invalidation + `Auto-Resync` on timeline edits.
 - **Editable `.rwtas` Command Movies, Cross-Seed Undo & Symbolic Linter:** Pure command-level JSONL format with `RECORD`, `PLAYBACK`, and `READ_WRITE` modes, rerecord counter, symbolic unit tagging (`builder#1`, `heavyTank#2`, ...), 100-entry Timeline Undo/Redo (`Ctrl+Z` / `Ctrl+Y`, including cross-seed header & checkpoint restoration), seamless Online → Disconnect → Offline editing continuity, persistent **Named Branches** (with cross-map filter & static side-by-side **Branch Diff Viewer**), and **Lint & Remap** cascading unit-shift repair + SHA-256 verification checkpoints.
 - **Configurable Hotkeys & Persistent TAStudio Preferences:** Externalized LWJGL hotkey presets (`US`, `QWERTZ`, `AZERTY`, `NORDIC`, `LAPTOP`, `NUMPAD`) plus per-action overrides (`rwtas-hotkeys.properties`) and saved TAStudio window layout, paths, and recent movies (`rwtas-preferences.json`) — all configurable live via **Prefs / Keys...**.
-- **Interactive 2D Tactical Minimap & In-Game HUD Waypoint Overlay:** Zoomable/pannable TAStudio **Tactical Minimap** displaying terrain passability (`memory.map`), live units, camera viewport box, draggable `.rwtas` waypoints (with Undo & Auto-Resync), and `Shift+Click` `(x, y)` insertion into the Script IDE — paired with an optional read-only in-game Slick2D **HUD Waypoint Overlay** (`Insert` / `Shift+F7` / top-bar checkbox) rendering upcoming `.rwtas` paths, staged paused orders, and countdown ticks.
-- **100% Unmodified Vanilla `.replay` Verification:** Press `F12` (or click **Export .replay**) to compile any `.rwtas` movie into a standards-compliant RW v1.15 `.replay` file that plays back to Victory with zero desyncs on an **unmodified vanilla Steam client** (no `-javaagent`).
+- **Interactive 2D Tactical Minimap, Range/Threat Rings, Unit Trails & In-Game HUD Overlay:** Zoomable/pannable TAStudio **Tactical Minimap** displaying terrain passability (`memory.map`), live units, toggleable **Attack Range & Sight Range rings** (`Selected Units` / `Enemy Threats` / `All Combat`), **Unit Trajectory Polylines & Combat/Kill Hotspots** (`memory.trails`, automatically pruned on savestate/Greenzone rewind with hover tick tooltips), camera viewport box, draggable `.rwtas` waypoints (with Undo & Auto-Resync), and `Shift+Click` `(x, y)` insertion into the Script IDE — paired with an optional read-only in-game Slick2D **HUD Waypoint & Tactical Ring Overlay** (`Insert` / `Shift+F7` / **Prefs / Keys...**) where in-game enemy threat rings strictly respect Fog of War.
+- **100% Unmodified Vanilla `.replay` Exporter & Importer:** Press `F12` (or click **Export .replay**) to compile any `.rwtas` movie into a standards-compliant RW v1.15 `.replay` file that plays back to Victory with zero desyncs on an **unmodified vanilla Steam client** (no `-javaagent`), or click **Import .replay...** (or run `scripts/import-replay.ps1` / `.sh`) to convert any existing vanilla `.replay` into an editable `.rwtas` movie with optional post-import **Lint & Remap**.
 - **Multi-Command & Parallel Automated Optimizer + Sandboxed Script IDE:** Pure-stdlib parameter sweep & search harness (`coordinate_descent`, `grid`, `random`, `evolutionary`, dynamic **Until Victory / Auto-Cutoff** pruning) supporting multi-command joint tuning (`-CmdIndices` / multi-row selection) and multi-worker parallel evaluation pools (`-Workers N` silent `320x240` instances), paired with a dark-themed Python IDE featuring autocomplete, calltips, static AST safety validation, and a `sys.settrace` runtime step/timeout loop guard (see [docs/OPTIMIZER.md](docs/OPTIMIZER.md)).
 - **Live Desync Bisector & Linux / Steam Deck Support:** Automated binary-search desync bisector (`scripts/verify-desync.ps1` / `scripts/verify-desync.sh`) pinpointing the exact diverging tick with sidecar & plain-text `GameSaver` diffs, plus native POSIX `.sh` wrappers and Linux/Steam Deck Steam library detection.
 - **Clean-Room Architecture & Safety Overview:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system diagram, cross-architecture determinism guarantees, main-thread IPC concurrency model, and two-layer script sandbox specification.
@@ -117,6 +117,9 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 # Export a .rwtas movie directly to a vanilla .replay:
 .\scripts\launch-tas.ps1 -Arch 64 -AutoLoadMap "maps/normal/l010;[demo]mission_1__-__Dividing_River.tmx" -AutoDismissBriefing -MovieMode playback -MovieFile runs\mission1.rwtas -ExportReplay runs\mission1.replay
 
+# Import a vanilla .replay into an editable .rwtas movie (connects to running RW-TAS or uses -Spawn):
+.\scripts\import-replay.ps1 -Replay runs\my_run.replay -Output runs\my_run.rwtas -Spawn
+
 # Run the automated CLI optimizer (multi-command + 2 parallel silent workers — see docs/OPTIMIZER.md):
 .\scripts\run-optimizer.ps1 -AutoCutoff -Objective victory_igt -CmdIndices "10,12" -Workers 2 -BaselineTick 600 -DtRange 10 -DtStep 2 -MaxTrials 25 -ApplyBest
 
@@ -124,7 +127,7 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 .\scripts\verify-desync.ps1 -Mode savestate -Spawn -SaveTick 300 -TargetTick 600
 .\scripts\verify-desync.ps1 -Mode cross -Spawn -ArchA 64 -ArchB 32 -TargetTick 600
 ```
-*(Pass `-Arch 32` to use RW's bundled 32-bit JVM; `-SteamRwDir` overrides the default Steam path; `-MaxHeapMb` overrides the default heap size. On **Linux / Steam Deck**, use the equivalent POSIX wrappers `./scripts/launch-tastudio.sh`, `./scripts/launch-tas.sh`, `./scripts/run-optimizer.sh`, and `./scripts/verify-desync.sh` — they automatically resolve RW's bundled `jvm-linux/bin/java` and `LD_LIBRARY_PATH` while keeping the Steam folder read-only.)*
+*(Pass `-Arch 32` to use RW's bundled 32-bit JVM; `-SteamRwDir` overrides the default Steam path; `-MaxHeapMb` overrides the default heap size. On **Linux / Steam Deck**, use the equivalent POSIX wrappers `./scripts/launch-tastudio.sh`, `./scripts/launch-tas.sh`, `./scripts/import-replay.sh`, `./scripts/run-optimizer.sh`, and `./scripts/verify-desync.sh` — they automatically resolve RW's bundled `jvm-linux/bin/java` and `LD_LIBRARY_PATH` while keeping the Steam folder read-only.)*
 
 ---
 
@@ -170,10 +173,10 @@ Invoke-ScriptAnalyzer -Path scripts -Recurse
 .\scripts\verify-roster.ps1
 
 # Build Portable Official CPython ZIP + Lite ZIP + SHA256SUMS.txt (Windows):
-.\scripts\build-release.ps1 -Version 1.1.1
+.\scripts\build-release.ps1 -Version 1.2.0
 
 # Build Linux / Steam Deck tarball (Linux):
-./scripts/build-linux-release.sh --version 1.1.1
+./scripts/build-linux-release.sh --version 1.2.0
 ```
 
 ---

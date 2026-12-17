@@ -240,7 +240,10 @@ def format_command_brief(cmd: dict[str, Any]) -> str:
     units = cmd.get("units") or []
     tags = cmd.get("unitTags") or []
     if tags and len(tags) == len(units):
-        u_str = ",".join(f"{t}({u})" for t, u in zip(tags[:3], units[:3], strict=True))
+        u_str = ",".join(
+            f"{t}({u})" if isinstance(t, str) and t else str(u)
+            for t, u in zip(tags[:3], units[:3], strict=True)
+        )
         if len(units) > 3:
             u_str += f",+{len(units) - 3}"
     elif units:

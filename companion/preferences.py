@@ -17,6 +17,8 @@ from .launcher import _is_inside_dir, is_valid_rw_install_dir, resolve_base_dir
 PREFERENCES_FILENAME = "rwtas-preferences.json"
 HOTKEYS_FILENAME = "rwtas-hotkeys.properties"
 MAX_RECENT_FILES = 10
+RING_SCOPES: tuple[str, ...] = ("selected", "enemies", "all_combat")
+TRAIL_SCOPES: tuple[str, ...] = ("selected", "player", "all")
 
 HOTKEY_ACTION_LABELS: tuple[tuple[str, str, str], ...] = (
     ("pause", "Pause / Resume", "F8"),
@@ -108,6 +110,24 @@ def default_hotkeys_for_preset(preset: str) -> dict[str, str]:
     return dict(base)
 
 
+def normalize_ring_scope(scope: str | None) -> str:
+    val = str(scope or "selected").strip().lower()
+    if val in ("enemy", "enemies", "enemy_threats"):
+        return "enemies"
+    if val in ("all", "all_combat", "combat"):
+        return "all_combat"
+    return "selected"
+
+
+def normalize_trail_scope(scope: str | None) -> str:
+    val = str(scope or "selected").strip().lower()
+    if val in ("player", "player_only"):
+        return "player"
+    if val == "all":
+        return "all"
+    return "selected"
+
+
 @dataclass
 class UserPreferences:
     """Persisted TAStudio UI preferences, recent paths, overlay toggles, and hotkeys."""
@@ -123,8 +143,17 @@ class UserPreferences:
     mem_player_only: bool = False
     mem_hide_trees: bool = True
     minimap_hide_trees: bool = True
+    minimap_attack_rings: bool = False
+    minimap_sight_rings: bool = False
+    minimap_ring_scope: str = "selected"
+    minimap_show_trails: bool = False
+    minimap_show_hotspots: bool = True
+    minimap_trail_scope: str = "selected"
     hud_waypoint_overlay: bool = False
     hud_overlay_lookahead_ticks: int = 300
+    hud_attack_range_rings: bool = False
+    hud_sight_range_rings: bool = False
+    hud_ring_scope: str = "selected"
     hotkey_preset: str = "US"
     hotkeys: dict[str, str] = field(default_factory=lambda: default_hotkeys_for_preset("US"))
 
@@ -164,8 +193,17 @@ class UserPreferences:
             mem_player_only=bool(self.mem_player_only),
             mem_hide_trees=bool(self.mem_hide_trees),
             minimap_hide_trees=bool(self.minimap_hide_trees),
+            minimap_attack_rings=bool(self.minimap_attack_rings),
+            minimap_sight_rings=bool(self.minimap_sight_rings),
+            minimap_ring_scope=normalize_ring_scope(self.minimap_ring_scope),
+            minimap_show_trails=bool(self.minimap_show_trails),
+            minimap_show_hotspots=bool(self.minimap_show_hotspots),
+            minimap_trail_scope=normalize_trail_scope(self.minimap_trail_scope),
             hud_waypoint_overlay=bool(self.hud_waypoint_overlay),
             hud_overlay_lookahead_ticks=lookahead,
+            hud_attack_range_rings=bool(self.hud_attack_range_rings),
+            hud_sight_range_rings=bool(self.hud_sight_range_rings),
+            hud_ring_scope=normalize_ring_scope(self.hud_ring_scope),
             hotkey_preset=preset,
             hotkeys=merged_keys,
         )
@@ -201,8 +239,17 @@ class UserPreferences:
             mem_player_only=bool(data.get("mem_player_only", False)),
             mem_hide_trees=bool(data.get("mem_hide_trees", True)),
             minimap_hide_trees=bool(data.get("minimap_hide_trees", True)),
+            minimap_attack_rings=bool(data.get("minimap_attack_rings", False)),
+            minimap_sight_rings=bool(data.get("minimap_sight_rings", False)),
+            minimap_ring_scope=normalize_ring_scope(str(data.get("minimap_ring_scope", "selected"))),
+            minimap_show_trails=bool(data.get("minimap_show_trails", False)),
+            minimap_show_hotspots=bool(data.get("minimap_show_hotspots", True)),
+            minimap_trail_scope=normalize_trail_scope(str(data.get("minimap_trail_scope", "selected"))),
             hud_waypoint_overlay=bool(data.get("hud_waypoint_overlay", False)),
             hud_overlay_lookahead_ticks=int(data.get("hud_overlay_lookahead_ticks", 300)),
+            hud_attack_range_rings=bool(data.get("hud_attack_range_rings", False)),
+            hud_sight_range_rings=bool(data.get("hud_sight_range_rings", False)),
+            hud_ring_scope=normalize_ring_scope(str(data.get("hud_ring_scope", "selected"))),
             hotkey_preset=preset,
             hotkeys=hotkeys,
         ).normalized()

@@ -1,6 +1,7 @@
 package rwtas.hud;
 
 import org.junit.jupiter.api.Test;
+import rwtas.bridge.EngineBridge;
 import rwtas.movie.MovieHeader;
 import rwtas.movie.TasCommand;
 import rwtas.movie.TasMovie;
@@ -13,8 +14,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WaypointOverlayRendererTest {
 
@@ -85,6 +88,48 @@ class WaypointOverlayRendererTest {
         assertNotNull(pos);
         assertEquals(1770f, pos[0], 1e-4f);
         assertEquals(1490f, pos[1], 1e-4f);
+    }
+
+    @Test
+    void tacticalHudRingsStrictlyRespectFogOfWarAndScopeFilters() {
+        assertEquals("selected", WaypointOverlayRenderer.normalizeRingScope(null));
+        assertEquals("selected", WaypointOverlayRenderer.normalizeRingScope("unknown"));
+        assertEquals("enemies", WaypointOverlayRenderer.normalizeRingScope("ENEMIES"));
+        assertEquals("enemies", WaypointOverlayRenderer.normalizeRingScope("enemy_threats"));
+        assertEquals("all_combat", WaypointOverlayRenderer.normalizeRingScope("all_combat"));
+
+        EngineBridge.TacticalUnitRing selectedTank = new EngineBridge.TacticalUnitRing(
+                1L, 0, true, false, false, true, true, 190f, 300f, 100f, 100f, true);
+        EngineBridge.TacticalUnitRing selectedBuilder = new EngineBridge.TacticalUnitRing(
+                2L, 0, true, false, false, true, false, 0f, 280f, 120f, 100f, true);
+        EngineBridge.TacticalUnitRing visibleEnemy = new EngineBridge.TacticalUnitRing(
+                3L, 1, false, true, false, false, true, 220f, 300f, 400f, 400f, true);
+        EngineBridge.TacticalUnitRing fogHiddenEnemy = new EngineBridge.TacticalUnitRing(
+                4L, 1, false, true, false, false, true, 220f, 300f, 900f, 900f, false);
+        EngineBridge.TacticalUnitRing neutralTurret = new EngineBridge.TacticalUnitRing(
+                5L, -2, false, false, true, false, true, 200f, 300f, 500f, 500f, true);
+
+        // Selected scope: player selected combat unit gets attack+sight; selected builder gets sight ONLY
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedTank, "selected", true));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedTank, "selected", false));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedBuilder, "selected", true));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedBuilder, "selected", false));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(visibleEnemy, "selected", true));
+
+        // Enemy Threats scope: ONLY fog-visible enemies get rings; fog-hidden enemies MUST be blocked
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedTank, "enemies", true));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(visibleEnemy, "enemies", true));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(visibleEnemy, "enemies", false));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(fogHiddenEnemy, "enemies", true));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(fogHiddenEnemy, "enemies", false));
+
+        // All Combat scope: player combat + fog-visible enemy combat only (never hidden enemies, never builders/neutral)
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedTank, "all_combat", true));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(selectedBuilder, "all_combat", false));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudRingForUnit(visibleEnemy, "all_combat", true));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(fogHiddenEnemy, "all_combat", true));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(fogHiddenEnemy, "all_combat", false));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(neutralTurret, "all_combat", true));
     }
 
     private static TasCommand makeMove(int tick, float x, float y) {

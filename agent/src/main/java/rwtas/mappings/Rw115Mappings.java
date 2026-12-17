@@ -109,6 +109,8 @@ public final class Rw115Mappings {
     public static final String FIELD_NET_USE_SP_RULES = "F";
     public static final String FIELD_NET_CONNECTIONS = "aM";
     public static final String FIELD_NET_GAME_SETUP = "ay";
+    public static final String CLASS_GAME_SETUP = "com/corrodinggames/rts/gameFramework/j/ah";
+    public static final String METHOD_SETUP_READ_STREAM = "a";
     public static final String FIELD_SETUP_FOG_MODE = "d";
     public static final String FIELD_SETUP_REVEALED_MAP = "e";
     public static final String FIELD_SETUP_SEED = "q";
@@ -117,6 +119,8 @@ public final class Rw115Mappings {
     public static final String CLASS_GAME_MAP = "com/corrodinggames/rts/game/b/b";
     public static final String FIELD_MAP_TILE_WIDTH = "n";
     public static final String FIELD_MAP_TILE_HEIGHT = "o";
+    public static final String FIELD_MAP_INV_TILE_WIDTH = "r";
+    public static final String FIELD_MAP_INV_TILE_HEIGHT = "s";
     public static final String FIELD_MAP_WIDTH_TILES = "C";
     public static final String FIELD_MAP_HEIGHT_TILES = "D";
     public static final String FIELD_MAP_FOG_ENABLED = "E";
@@ -174,6 +178,7 @@ public final class Rw115Mappings {
     public static final String METHOD_CMD_PREPARE_SERVER = "l";
 
     public static final String CLASS_WAYPOINT = "com/corrodinggames/rts/game/units/au";
+    public static final String METHOD_WP_READ_STREAM = "a";
     public static final String FIELD_WP_TYPE = "a";
     public static final String FIELD_WP_BUILD_TYPE = "b";
     public static final String FIELD_WP_ACTION_ID = "c";
@@ -243,6 +248,23 @@ public final class Rw115Mappings {
     public static final String METHOD_OUT_STREAM_WRITE_UTF = "c";
     public static final String METHOD_OUT_STREAM_START_BLOCK = "e";
     public static final String METHOD_OUT_STREAM_END_BLOCK = "a";
+    public static final String METHOD_IN_STREAM_SET_VERSION = "a";
+    public static final String METHOD_IN_STREAM_GET_VERSION = "b";
+    public static final String METHOD_IN_STREAM_READ_BYTE = "d";
+    public static final String METHOD_IN_STREAM_READ_BOOL = "e";
+    public static final String METHOD_IN_STREAM_READ_INT = "f";
+    public static final String METHOD_IN_STREAM_READ_FLOAT = "g";
+    public static final String METHOD_IN_STREAM_READ_LONG = "i";
+    public static final String METHOD_IN_STREAM_READ_UTF = "l";
+    public static final String METHOD_IN_STREAM_READ_UNIT_ID = "n";
+    public static final String METHOD_IN_STREAM_READ_ENUM = "b";
+    public static final String METHOD_IN_STREAM_READ_SHORT = "v";
+    public static final String METHOD_IN_STREAM_READ_SUBSTREAM = "u";
+    public static final String METHOD_IN_STREAM_START_BLOCK = "b";
+    public static final String METHOD_IN_STREAM_START_BLOCK_COMP = "a";
+    public static final String METHOD_IN_STREAM_NEXT_BLOCK = "x";
+    public static final String METHOD_IN_STREAM_END_BLOCK = "d";
+    public static final String METHOD_IN_STREAM_CHECK_MARK = "a";
 
     // -------------------------------------------------------------------------
     // Projectile (Render-Gated Cosmetic Smoke/Spark Timers Serialized by GameSaver)
@@ -332,9 +354,12 @@ public final class Rw115Mappings {
     public static final String FIELD_UNIT_ENERGY = "cB";
     public static final String FIELD_UNIT_SELECTED = "cG";
     public static final String FIELD_UNIT_TURRETS = "cL";
+    public static final String FIELD_UNIT_TRANSPORT_PARENT = "cN";
+    public static final String FIELD_UNIT_ATTACHED_PARENT = "cO";
     public static final String FIELD_UNIT_GEO_X = "dl";
     public static final String FIELD_UNIT_GEO_Y = "dm";
     public static final String FIELD_UNIT_GEO_TEAM = "dn";
+    public static final String METHOD_UNIT_CAN_ATTACK = "l";
     public static final String METHOD_UNIT_GET_TYPE = "r";
     public static final String METHOD_UNIT_GET_ACTIONS = "N";
     public static final String METHOD_UNIT_IS_BUILDING = "bI";
@@ -361,6 +386,8 @@ public final class Rw115Mappings {
     public static final String FIELD_TURRET_FLAG_M = "m";
 
     public static final String CLASS_ORDERABLE_UNIT = "com/corrodinggames/rts/game/units/y";
+    public static final String METHOD_ORDERABLE_ATTACK_RANGE = "m";
+    public static final String METHOD_ORDERABLE_SIGHT_TILES = "s";
     public static final String FIELD_UNIT_ACTIVE_PATH_REQUEST = "aU";
     public static final String FIELD_UNIT_AI_BASE_ZONE = "aC";
     public static final String FIELD_UNIT_AI_BASE_REACHABLE = "aD";
@@ -418,9 +445,12 @@ public final class Rw115Mappings {
     public static final String FIELD_TEAM_ID = "k";
     public static final String METHOD_TEAM_GET_BY_ID = "k";
     public static final String METHOD_TEAM_CLEAR_ALL = "F";
+    public static final String METHOD_TEAM_SYNC_UNIT_CAPS = "X";
     public static final String FIELD_TEAM_CREDITS = "o";
     public static final String FIELD_TEAM_CREDITS_PREV = "p";
     public static final String FIELD_TEAM_CREDITS_CHANGE = "q";
+    public static final String FIELD_TEAM_ALLIANCE_GROUP = "r";
+    public static final String FIELD_TEAM_FOG_GRID = "N";
     public static final String FIELD_TEAM_LAST_PING_TIME = "X";
     public static final String FIELD_TEAM_RESOURCE_TIMER = "an";
     public static final String FIELD_TEAM_DEFEAT_START_MS = "av";

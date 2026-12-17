@@ -5,6 +5,32 @@ All notable changes to **RW-TAS** are documented in this file.
 
 ---
 
+## [1.2.0] — 2026-12-17
+
+### Replay Importer & Linter Improvements
+- **Vanilla `.replay` → `.rwtas` Importer (`replay.import`, `ReplayImporter`, `ImportReplayDialog`, `companion/import_replay.py`):**
+  - Connected-agent `replay.import` JSON-RPC endpoint (strictly multiplayer-locked, purely read-only, works from both Main Menu and active matches) parses RW v1.15 `.replay` streams to extract map path/name, `initialSeed`, `aiDifficulty` (with saved AI-team fallback), `initialIgtMs`, `sandboxMode`, and player-team commands (filtering enemy/AI commands clearly with `"N player cmds (M AI/other-team filtered)"` status reporting, plus explicit team override or all-teams option) into a clean editable `.rwtas` movie while refusing any write inside the read-only Steam folder.
+  - Added **`Import .replay...`** directly in the TAStudio Command Timeline toolbar (with optional post-import dry-run **Lint & Remap** pass, automatic rewind to Tick 0 with refreshed Tick-0 Anchor when importing mid-match, wrong-map guard (`mapMismatch`), pre-v1.0 Tick-0 duplicate-queue diagnostic warning, Undo integration, and Recent Movies recording).
+  - Added PowerShell & POSIX CLI wrappers (`scripts/import-replay.ps1` and `scripts/import-replay.sh`) supporting both live connected agents and `-Spawn` / `--spawn` temporary silent `320x240` worker conversion.
+- **Untagged Replay Remapping, Consistency Hardening & `unitTags` Backfill (`MovieLinter`, `MovieManager`):**
+  - Extended **Lint & Remap** to infer unit intent (building vs. mobile, live supported unit actions, co-selected types, spawn-age/ID-offset affinity) and execute proposed remaps inline during the dry-run pass, with sticky per-unit ID tracking, same-tick multi-command actor consistency (`tickRemapByOrigId`), dead sticky-remapped actor/target preservation (`sticky_remap_dead` — preventing dead units from hijacking live units), team-aware actor metadata matching (never matching enemy metadata), isolated enemy-target remapping, and automatic symbolic `unitTags` backfilling so imported `.replay` movies can be repaired cleanly in one click.
+  - Hardened TAStudio timeline and branch diff formatting (`format_command_units`) to safely handle sparse `unitTags` arrays containing `null` slots alongside tagged units.
+- **Tick-0 Unit Cap Parity Fix (`EngineHooks`, `EngineBridge`):**
+  - Synchronizes live team cached unit caps (`Team.syncUnitCaps`) at level load before Tick-0 Anchor capture so multi-unit build queues issued on Tick 0 match RW's `GameSaver` / `ReplayEngine` behavior instead of hitting RW's uninitialized Tick-0 cap of `5`.
+
+### Tactical Overlays, Minimap Analysis & TAStudio UI Polish
+- **Tactical Range & Threat Rings (2D Minimap + Fog-of-War-Respecting In-Game Slick2D HUD):**
+  - Exposed read-only `canAttack`, `attackRange`, `sightRange`, `fogVisible`, and `isEnemy` telemetry fields in `memory.units` (multiplayer-locked, zero engine scratch-field mutation).
+  - Added toggleable **Attack Range** and **Sight Range** rings with scope filters (`Selected Units`, `Enemy Threats`, `All Combat`) on both the **2D Tactical Minimap** (matching Memory Watch visibility) and the **in-game Slick2D HUD Overlay** (`overlay.getConfig` / `overlay.setConfig`, configurable in **Prefs / Keys...**), where in-game enemy rings **strictly respect Fog of War** (never revealing hidden enemies). All ring preferences persist in `rwtas-preferences.json`.
+- **Unit Trajectory & Combat Trails on 2D Minimap (`UnitTrailBuffer`, `memory.trails`):**
+  - Added an architecture-capped read-only tick ring buffer (default sampling every `10` ticks; `60k` pts / `2,000` events on 64-bit, `15k` pts / `500` events on 32-bit; disabled automatically in multiplayer and automated verify modes) recording mobile unit `(x, y)` trajectories plus combat damage & kill hotspots.
+  - Automatically prunes trajectory points and combat hotspots `> loadedTick` on savestate reload, Greenzone rewind, and Tick-0 anchor rewind, and resets cleanly on level load.
+  - Rendered on the **Tactical Minimap** with **`Trails`**, **`Combat Hotspots`**, **`Trail Scope`** (`Selected` / `Player` / `All`), **`Clear Trails`**, and interactive on-canvas hover tick tooltips.
+- **Full-Width Wrapping TAStudio Toast Banner (`companion/tastudio_app.py`):**
+  - Moved transient status/warning/import notifications out of the clipped single-line telemetry bar into a dedicated full-width, high-contrast wrapping banner (`OK` / `WARN` / `INFO` semantic badges, dynamic window-width `wraplength`, and `×` dismiss button that cleanly collapses the banner host to `0px` height when dismissed or expired).
+
+---
+
 ## [1.1.1] — 2026-12-16
 
 ### In-Game HUD Bugfix

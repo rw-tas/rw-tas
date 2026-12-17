@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 from companion.rwtas_client import RpcError, RwTasClient
 from companion.scripting import TasScriptContext
@@ -336,6 +339,87 @@ def main() -> int:
         u_no_trees = client.get_units(limit=800, exclude_trees=True).get("units", [])
         assert len(u_no_trees) > 0 and all(not u.get("isTree") for u in u_no_trees), "excludeTrees failed to filter trees"
 
+        # 13. v1.2.0 Live Verification: Tactical Range/Sight/Fog Telemetry, HUD Ring Config, Trails+Prune, & .replay Import Round-Trip:
+        player_combat = [
+            u for u in u_no_trees if int(u.get("team", -1)) == 0 and bool(u.get("canAttack"))
+        ]
+        assert len(player_combat) > 0, f"Expected >= 1 combat player unit with canAttack=true: {u_no_trees[:5]}"
+        for cu in player_combat:
+            assert float(cu.get("attackRange", 0.0)) > 0.0, f"Combat unit missing attackRange: {cu}"
+            assert float(cu.get("sightRange", 0.0)) > 0.0, f"Combat unit missing sightRange: {cu}"
+            assert cu.get("fogVisible") is True and cu.get("isEnemy") is False, f"Bad friendly visibility flags: {cu}"
+        enemy_units = [u for u in u_no_trees if bool(u.get("isEnemy"))]
+        assert len(enemy_units) > 0, "Expected >= 1 enemy unit on Mission 1"
+        assert any(u.get("fogVisible") is False for u in enemy_units), (
+            f"Expected fog-hidden enemy unit(s) on Mission 1: {[u.get('fogVisible') for u in enemy_units[:10]]}"
+        )
+
+        # HUD tactical rings overlay.setConfig / getConfig round-trip
+        ring_set = client.set_overlay_config(
+            attack_range_rings=True,
+            sight_range_rings=True,
+            ring_scope="enemies",
+        )
+        assert (
+            ring_set.get("ok") is True
+            and ring_set.get("attackRangeRings") is True
+            and ring_set.get("sightRangeRings") is True
+            and ring_set.get("ringScope") == "enemies"
+        ), f"Bad tactical ring overlay.setConfig: {ring_set}"
+        ring_get = client.get_overlay_config()
+        assert ring_get.get("attackRangeRings") is True and ring_get.get("ringScope") == "enemies"
+        client.set_overlay_config(attack_range_rings=False, sight_range_rings=False, ring_scope="selected")
+
+        # Unit trajectory trails: recorded across ticks & strictly pruned on Greenzone rewind
+        trails_now = client.get_trails(scope="player", include_events=True)
+        assert trails_now.get("enabled") is True, f"Expected trail buffer enabled in live IPC: {trails_now}"
+        assert int(trails_now.get("totalPoints", 0)) > 0 and len(trails_now.get("trails") or []) > 0, (
+            f"Expected recorded unit trail points after T160: {trails_now}"
+        )
+        # Rewind to GZ T60 -> all trail points/events > T60 must be pruned!
+        client.load_greenzone_tick(60)
+        trails_pruned = client.get_trails(scope="all", include_events=True)
+        for tr in trails_pruned.get("trails") or []:
+            assert "unitId" in tr and "points" in tr, f"Unexpected trail row schema: {tr}"
+            for pt in tr.get("points") or []:
+                assert isinstance(pt, list) and len(pt) == 3, f"Expected [tick, x, y] tuple: {pt}"
+                assert int(pt[0]) <= 60, f"Trail point not pruned after rewind to T60: {pt}"
+        for ev in trails_pruned.get("events") or []:
+            assert int(ev.get("tick", 0)) <= 60, f"Combat event not pruned after rewind to T60: {ev}"
+
+        # Live .replay export -> replay.import round-trip (self-contained in temp dir)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_replay = os.path.join(tmp_dir, "ipc_roundtrip.replay")
+            tmp_rwtas = os.path.join(tmp_dir, "ipc_roundtrip.rwtas")
+            mv_before_exp = client.get_movie()
+            expected_cmd_count = len(mv_before_exp.get("commands") or [])
+            exp_res = client.export_replay(path=tmp_replay, end_tick=160)
+            assert exp_res.get("ok") is True, f"export_replay failed: {exp_res}"
+            exp_deadline = time.monotonic() + 25.0
+            while time.monotonic() < exp_deadline:
+                st_exp = client.get_state()
+                exp_info = st_exp.get("replayExport") or {}
+                if not exp_info.get("active") and not exp_info.get("pendingFromT0") and Path(tmp_replay).is_file():
+                    break
+                time.sleep(0.1)
+            assert Path(tmp_replay).is_file() and Path(tmp_replay).stat().st_size > 0, (
+                f"Exported .replay missing or empty: {tmp_replay}"
+            )
+            imp_res = client.import_replay(
+                tmp_replay,
+                output_path=tmp_rwtas,
+                load_into_agent=False,
+                run_lint=False,
+                include_movie=True,
+            )
+            assert imp_res.get("ok") is True, f"replay.import failed: {imp_res}"
+            assert imp_res.get("hasGameSetup") is True, f"Missing gameSetup in imported .replay: {imp_res}"
+            assert int(imp_res.get("initialSeed", -1)) == int((mv_before_exp.get("header") or {}).get("initialSeed", 0))
+            assert int(imp_res.get("importedCommands", -1)) == expected_cmd_count, (
+                f"Imported command count mismatch: got {imp_res.get('importedCommands')}, expected {expected_cmd_count}"
+            )
+            assert Path(tmp_rwtas).is_file() and Path(tmp_rwtas).stat().st_size > 0
+
         h_sc = client.capture_hash(include_sidecar=True)
         assert h_sc.get("rngState") and h_sc.get("sidecarSummary"), f"Missing sidecar summary: {h_sc}"
         sc_map = h_sc.get("sidecar") or {}
@@ -368,7 +452,7 @@ def main() -> int:
             f"Edit Auto-Resync, Phase 10A Greenzone Preservation (@T65 pinned), Phase 9 Optimizer Sweep "
             f"({opt_res.baseline_score:.1f} -> {opt_res.best.score:.1f}, trials={len(opt_res.trials)}, "
             f"T160={h160_best['combinedSha256'][:12]}), Phase 8 Lint/Remap (999999->{first_unit['id']} symbolic_tag, "
-            f"{rpt2.get('checkpointCheckedCount')} CPs verified), & v1.1/v1.2 Hotkeys/Overlay/Minimap({cols}x{rows})/Sidecar/CrossSeed 100% bit-exact"
+            f"{rpt2.get('checkpointCheckedCount')} CPs verified), & v1.1/v1.2.0 Hotkeys/Overlay/Rings/Trails/ReplayImport/Minimap({cols}x{rows})/Sidecar/CrossSeed 100% bit-exact"
         )
         return 0
     finally:

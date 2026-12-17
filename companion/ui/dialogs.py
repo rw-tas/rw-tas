@@ -19,8 +19,10 @@ from ..preferences import (
     HOTKEY_ACTION_LABELS,
     HOTKEY_PRESETS,
     KNOWN_LWJGL_KEYS,
+    RING_SCOPES,
     UserPreferences,
     default_hotkeys_for_preset,
+    normalize_ring_scope,
 )
 from .validators import (
     WAYPOINT_TYPES,
@@ -620,6 +622,9 @@ class PreferencesDialog(tk.Toplevel):
         self.var_mem_hide_trees = tk.BooleanVar(self, value=prefs.mem_hide_trees)
         self.var_hud_overlay = tk.BooleanVar(self, value=prefs.hud_waypoint_overlay)
         self.var_hud_lookahead = tk.StringVar(self, value=str(prefs.hud_overlay_lookahead_ticks))
+        self.var_hud_attack_rings = tk.BooleanVar(self, value=prefs.hud_attack_range_rings)
+        self.var_hud_sight_rings = tk.BooleanVar(self, value=prefs.hud_sight_range_rings)
+        self.var_hud_ring_scope = tk.StringVar(self, value=prefs.hud_ring_scope)
         self.var_last_movie_dir = tk.StringVar(self, value=prefs.last_movie_dir)
         self.var_last_script_dir = tk.StringVar(self, value=prefs.last_script_dir)
         self._hotkey_vars: dict[str, tk.StringVar] = {
@@ -706,18 +711,36 @@ class PreferencesDialog(tk.Toplevel):
         ttk.Entry(
             gen_tab, textvariable=self.var_hud_lookahead, width=10, validate="key", validatecommand=v_uint
         ).grid(row=6, column=1, sticky="w", pady=4)
+        ttk.Checkbutton(
+            gen_tab,
+            text="Show In-Game HUD Attack Range Rings (enemy rings strictly respect Fog of War)",
+            variable=self.var_hud_attack_rings,
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=3)
+        ttk.Checkbutton(
+            gen_tab,
+            text="Show In-Game HUD Sight Range Rings (enemy rings strictly respect Fog of War)",
+            variable=self.var_hud_sight_rings,
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=3)
+        ttk.Label(gen_tab, text="In-Game HUD Ring Scope:").grid(row=9, column=0, sticky="w", pady=4)
+        ttk.Combobox(
+            gen_tab,
+            textvariable=self.var_hud_ring_scope,
+            values=list(RING_SCOPES),
+            state="readonly",
+            width=16,
+        ).grid(row=9, column=1, sticky="w", pady=4)
 
-        ttk.Separator(gen_tab, orient="horizontal").grid(row=7, column=0, columnspan=2, sticky="ew", pady=10)
-        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=8, column=0, sticky="w", pady=4)
-        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=8, column=1, sticky="ew", pady=4)
-        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=9, column=0, sticky="w", pady=4)
-        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=9, column=1, sticky="ew", pady=4)
+        ttk.Separator(gen_tab, orient="horizontal").grid(row=10, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=11, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=11, column=1, sticky="ew", pady=4)
+        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=12, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=12, column=1, sticky="ew", pady=4)
         self.btn_clear_recent = ttk.Button(
             gen_tab,
             text=f"Clear Recent Movies List ({len(prefs.recent_movies)})",
             command=self._mark_clear_recent,
         )
-        self.btn_clear_recent.grid(row=10, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        self.btn_clear_recent.grid(row=13, column=0, columnspan=2, sticky="w", pady=(10, 4))
 
         # Footer Buttons
         btns = ttk.Frame(self, padding=(10, 4, 10, 10))
@@ -772,9 +795,160 @@ class PreferencesDialog(tk.Toplevel):
             mem_player_only=bool(self.var_mem_player.get()),
             mem_hide_trees=bool(self.var_mem_hide_trees.get()),
             minimap_hide_trees=self._initial.minimap_hide_trees,
+            minimap_attack_rings=self._initial.minimap_attack_rings,
+            minimap_sight_rings=self._initial.minimap_sight_rings,
+            minimap_ring_scope=self._initial.minimap_ring_scope,
+            minimap_show_trails=self._initial.minimap_show_trails,
+            minimap_show_hotspots=self._initial.minimap_show_hotspots,
+            minimap_trail_scope=self._initial.minimap_trail_scope,
             hud_waypoint_overlay=bool(self.var_hud_overlay.get()),
             hud_overlay_lookahead_ticks=lookahead,
+            hud_attack_range_rings=bool(self.var_hud_attack_rings.get()),
+            hud_sight_range_rings=bool(self.var_hud_sight_rings.get()),
+            hud_ring_scope=normalize_ring_scope(self.var_hud_ring_scope.get()),
             hotkey_preset=self.var_preset.get().strip().upper() or "US",
             hotkeys=hotkeys,
         ).normalized()
+        self.destroy()
+
+
+class ImportReplayDialog(tk.Toplevel):
+    """Modal dialog for importing a vanilla Rusted Warfare 1.15 `.replay` file into `.rwtas`."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        initial_dir: str = "",
+        in_match: bool = False,
+        default_output_dir: str = "runs",
+    ) -> None:
+        super().__init__(parent)
+        self.title("Import Vanilla .replay -> .rwtas")
+        self.resizable(False, False)
+        if isinstance(parent, tk.Wm):
+            self.transient(parent)
+        self.grab_set()
+        self.configure(bg="#1e222a")
+
+        self._initial_dir = initial_dir
+        self._default_output_dir = default_output_dir
+        self._in_match = bool(in_match)
+        self.result: dict[str, Any] | None = None
+
+        self.var_replay_path = tk.StringVar(self, value="")
+        self.var_output_path = tk.StringVar(self, value="")
+        self.var_team_mode = tk.StringVar(self, value="auto")
+        self.var_team_id = tk.StringVar(self, value="0")
+        self.var_load_into_agent = tk.BooleanVar(self, value=True)
+        self.var_run_lint = tk.BooleanVar(self, value=bool(in_match))
+        self._build_ui()
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.wait_window(self)
+
+    def _build_ui(self) -> None:
+        v_uint = (self.register(is_valid_uint_input), "%P")
+        frm = ttk.Frame(self, padding=12)
+        frm.pack(fill="both", expand=True)
+
+        ttk.Label(frm, text="Source Vanilla .replay File:").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Entry(frm, textvariable=self.var_replay_path, width=54).grid(row=1, column=0, sticky="ew", pady=(2, 6), padx=(0, 6))
+        ttk.Button(frm, text="Browse...", command=self._browse_replay).grid(row=1, column=1, pady=(2, 6))
+
+        ttk.Label(frm, text="Save .rwtas Output File (optional — leave blank to import in-memory only):").grid(
+            row=2, column=0, columnspan=2, sticky="w"
+        )
+        ttk.Entry(frm, textvariable=self.var_output_path, width=54).grid(row=3, column=0, sticky="ew", pady=(2, 8), padx=(0, 6))
+        ttk.Button(frm, text="Save As...", command=self._browse_output).grid(row=3, column=1, pady=(2, 8))
+
+        team_frm = ttk.LabelFrame(frm, text="Team Command Filter", padding=8)
+        team_frm.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Radiobutton(
+            team_frm, text="Auto-detect local player team (recommended)", variable=self.var_team_mode, value="auto"
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Radiobutton(
+            team_frm, text="Specific Team ID:", variable=self.var_team_mode, value="specific"
+        ).grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(team_frm, textvariable=self.var_team_id, width=8, validate="key", validatecommand=v_uint).grid(
+            row=1, column=1, sticky="w", padx=(6, 0), pady=2
+        )
+        ttk.Radiobutton(
+            team_frm, text="Include ALL teams (player + AI commands)", variable=self.var_team_mode, value="all"
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=2)
+
+        opts = ttk.Frame(frm)
+        opts.grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Checkbutton(
+            opts, text="Load imported movie into RW-TAS timeline", variable=self.var_load_into_agent
+        ).pack(anchor="w", pady=2)
+        lint_text = (
+            "Run post-import Lint & Remap (dry-run from T0)"
+            if self._in_match
+            else "Run post-import Lint & Remap (requires active match)"
+        )
+        chk_lint = ttk.Checkbutton(opts, text=lint_text, variable=self.var_run_lint)
+        if not self._in_match:
+            chk_lint.configure(state="disabled")
+        chk_lint.pack(anchor="w", pady=2)
+
+        btns = ttk.Frame(frm)
+        btns.grid(row=6, column=0, columnspan=2, sticky="e")
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(btns, text="Import .replay", style="Accent.TButton", command=self._on_ok).pack(side="right")
+
+    def _browse_replay(self) -> None:
+        init_dir = self._initial_dir if (self._initial_dir and Path(self._initial_dir).is_dir()) else None
+        chosen = filedialog.askopenfilename(
+            title="Select Vanilla Rusted Warfare .replay File",
+            initialdir=init_dir,
+            filetypes=[("Rusted Warfare Replay", "*.replay *.rwreplay"), ("All Files", "*.*")],
+            parent=self,
+        )
+        if not chosen:
+            return
+        self.var_replay_path.set(chosen)
+        if not self.var_output_path.get().strip():
+            stem = Path(chosen).stem
+            out_dir = Path(self._default_output_dir).resolve()
+            self.var_output_path.set(str(out_dir / f"{stem}_imported.rwtas"))
+
+    def _browse_output(self) -> None:
+        cur = self.var_output_path.get().strip()
+        init_dir = str(Path(cur).parent) if cur else self._default_output_dir
+        chosen = filedialog.asksaveasfilename(
+            title="Save Imported .rwtas Movie",
+            initialdir=init_dir if Path(init_dir).is_dir() else None,
+            defaultextension=".rwtas",
+            filetypes=[("RW-TAS Movie", "*.rwtas"), ("All Files", "*.*")],
+            parent=self,
+        )
+        if chosen:
+            self.var_output_path.set(chosen)
+
+    def _on_ok(self) -> None:
+        replay_path = self.var_replay_path.get().strip()
+        if not replay_path:
+            messagebox.showerror("Missing File", "Please choose a source .replay file.", parent=self)
+            return
+        if not Path(replay_path).is_file():
+            messagebox.showerror("File Not Found", f"Replay file does not exist:\n{replay_path}", parent=self)
+            return
+        team_mode = self.var_team_mode.get()
+        include_all = team_mode == "all"
+        player_team: int | None = None
+        if team_mode == "specific":
+            try:
+                player_team = int(self.var_team_id.get().strip() or "0")
+            except ValueError as exc:
+                messagebox.showerror("Invalid Team ID", str(exc), parent=self)
+                return
+        out_path = self.var_output_path.get().strip() or None
+        self.result = {
+            "path": replay_path,
+            "outputPath": out_path,
+            "playerTeam": player_team,
+            "includeAllTeams": include_all,
+            "loadIntoAgent": bool(self.var_load_into_agent.get()),
+            "runLint": bool(self.var_run_lint.get()) and self._in_match and bool(self.var_load_into_agent.get()),
+        }
         self.destroy()

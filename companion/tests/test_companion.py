@@ -2096,6 +2096,359 @@ def score(m):
                 app._on_timeline_shift_wheel_linux(SimpleNamespace(x=50, num=5))  # type: ignore[arg-type]
                 self.assertGreater(app._view_start, after_left)
 
+    def test_v120_preferences_rings_trails_and_client_payloads(self) -> None:
+        from companion.preferences import (
+            UserPreferences,
+            load_user_preferences,
+            normalize_ring_scope,
+            normalize_trail_scope,
+            save_user_preferences,
+        )
+        from companion.rwtas_client import RwTasClient
+
+        self.assertEqual(normalize_ring_scope("enemy_threats"), "enemies")
+        self.assertEqual(normalize_ring_scope("all"), "all_combat")
+        self.assertEqual(normalize_ring_scope("unknown"), "selected")
+        self.assertEqual(normalize_trail_scope("player_only"), "player")
+        self.assertEqual(normalize_trail_scope("ALL"), "all")
+        self.assertEqual(normalize_trail_scope("other"), "selected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pref_path = Path(tmp) / "rwtas-preferences.json"
+            # Legacy v1.1 JSON without v1.2.0 keys still loads cleanly with safe defaults
+            pref_path.write_text(json.dumps({"hotkey_preset": "US", "hud_waypoint_overlay": True}), encoding="utf-8")
+            legacy = load_user_preferences(pref_path)
+            self.assertFalse(legacy.hud_attack_range_rings)
+            self.assertFalse(legacy.minimap_attack_rings)
+            self.assertEqual(legacy.minimap_ring_scope, "selected")
+            self.assertTrue(legacy.minimap_show_hotspots)
+
+            prefs = UserPreferences(
+                hud_attack_range_rings=True,
+                hud_sight_range_rings=True,
+                hud_ring_scope="enemies",
+                minimap_attack_rings=True,
+                minimap_sight_rings=True,
+                minimap_ring_scope="all_combat",
+                minimap_show_trails=True,
+                minimap_show_hotspots=False,
+                minimap_trail_scope="player",
+            )
+            save_user_preferences(prefs, pref_path)
+            reloaded = load_user_preferences(pref_path)
+            self.assertTrue(reloaded.hud_attack_range_rings)
+            self.assertTrue(reloaded.hud_sight_range_rings)
+            self.assertEqual(reloaded.hud_ring_scope, "enemies")
+            self.assertTrue(reloaded.minimap_attack_rings)
+            self.assertTrue(reloaded.minimap_sight_rings)
+            self.assertEqual(reloaded.minimap_ring_scope, "all_combat")
+            self.assertTrue(reloaded.minimap_show_trails)
+            self.assertFalse(reloaded.minimap_show_hotspots)
+            self.assertEqual(reloaded.minimap_trail_scope, "player")
+
+        # Verify wire payloads of new RwTasClient RPC wrappers
+        calls: list[tuple[str, dict[str, Any], float]] = []
+
+        class RecordingClient(RwTasClient):
+            def call(
+                self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0
+            ) -> Any:
+                calls.append((method, dict(params or {}), timeout))
+                return {"ok": True}
+
+        cli = RecordingClient()
+        cli.set_overlay_config(
+            waypoint_overlay=True,
+            lookahead_ticks=200,
+            attack_range_rings=True,
+            sight_range_rings=False,
+            ring_scope="enemies",
+        )
+        cli.get_trails(scope="player", unit_ids=[10, 20], since_tick=60, include_events=True)
+        cli.import_replay(
+            "sample.replay",
+            output_path="out.rwtas",
+            player_team=0,
+            include_all_teams=False,
+            load_into_agent=True,
+            run_lint=True,
+        )
+        self.assertEqual(calls[0][0], "overlay.setConfig")
+        self.assertEqual(calls[0][1]["attackRangeRings"], True)
+        self.assertEqual(calls[0][1]["sightRangeRings"], False)
+        self.assertEqual(calls[0][1]["ringScope"], "enemies")
+        self.assertEqual(calls[1][0], "memory.trails")
+        self.assertEqual(calls[1][1]["scope"], "player")
+        self.assertEqual(calls[1][1]["unitIds"], [10, 20])
+        self.assertEqual(calls[2][0], "replay.import")
+        self.assertEqual(calls[2][1]["outputPath"], "out.rwtas")
+        self.assertEqual(calls[2][1]["playerTeam"], 0)
+        self.assertEqual(calls[2][1]["runLint"], True)
+        self.assertEqual(calls[2][2], 30.0)
+
+    def test_v120_minimap_rings_trails_hotspots_and_replay_import_ui(self) -> None:
+        from types import SimpleNamespace
+
+        from companion.ui.minimap_mixin import should_draw_minimap_ring
+
+        u_sel = {
+            "id": 10,
+            "type": "heavyTank",
+            "team": 0,
+            "x": 200.0,
+            "y": 220.0,
+            "hp": 450.0,
+            "maxHp": 500.0,
+            "selected": True,
+            "canAttack": True,
+            "attackRange": 160.0,
+            "sightRange": 280.0,
+            "fogVisible": True,
+            "isEnemy": False,
+        }
+        u_enemy_fog = {
+            "id": 20,
+            "type": "tank",
+            "team": 1,
+            "x": 600.0,
+            "y": 500.0,
+            "hp": 200.0,
+            "maxHp": 200.0,
+            "selected": False,
+            "canAttack": True,
+            "attackRange": 130.0,
+            "sightRange": 260.0,
+            "fogVisible": False,
+            "isEnemy": True,
+        }
+        u_neutral = {"id": 30, "type": "resourcePool", "team": -1, "x": 100.0, "y": 100.0, "isEnemy": False}
+
+        self.assertTrue(should_draw_minimap_ring(u_sel, "selected", 0))
+        self.assertFalse(should_draw_minimap_ring(u_enemy_fog, "selected", 0))
+        self.assertFalse(should_draw_minimap_ring(u_sel, "enemies", 0))
+        self.assertTrue(should_draw_minimap_ring(u_enemy_fog, "enemies", 0))
+        self.assertTrue(should_draw_minimap_ring(u_sel, "all_combat", 0))
+        self.assertTrue(should_draw_minimap_ring(u_enemy_fog, "all_combat", 0))
+        self.assertFalse(should_draw_minimap_ring(u_neutral, "all_combat", 0))
+
+        with _open_tastudio_app() as app:
+            app.latest_state = {"inMatch": True, "tick": 120, "playerTeamId": 0, "mapName": "mission_1"}
+            app.last_map_data = {"mapName": "mission_1", "worldWidth": 1000.0, "worldHeight": 1000.0}
+            app.last_units = [u_sel, u_enemy_fog]
+            app.last_trails_data = {
+                "enabled": True,
+                "trails": [
+                    {
+                        "unitId": 10,
+                        "tag": "heavyTank#1",
+                        "type": "heavyTank",
+                        "team": 0,
+                        "selected": True,
+                        "points": [
+                            [0, 120.0, 140.0],
+                            [10, 160.0, 180.0],
+                            [20, 200.0, 220.0],
+                        ],
+                    }
+                ],
+                "events": [
+                    {"tick": 15, "x": 180.0, "y": 200.0, "team": 0, "unitId": 10, "type": "heavyTank", "kind": "damage", "amount": 50.0},
+                    {"tick": 25, "x": 580.0, "y": 490.0, "team": 1, "unitId": 20, "type": "tank", "kind": "kill", "amount": 200.0},
+                ],
+            }
+            app.var_mm_attack_rings.set(True)
+            app.var_mm_sight_rings.set(True)
+            app.var_mm_ring_scope.set("All Combat")
+            app.var_mm_show_trails.set(True)
+            app.var_mm_show_hotspots.set(True)
+            app.root.update_idletasks()
+            app._redraw_minimap()
+            self.assertGreaterEqual(len(app._mm_trail_hitboxes), 5)
+
+            # Hovering over a combat hotspot sets tooltip pill + status text
+            hx, hy, expected_label = app._mm_trail_hitboxes[-1]
+            app._on_minimap_motion(SimpleNamespace(x=hx, y=hy))  # type: ignore[arg-type]
+            self.assertIsNotNone(app._mm_hover_tooltip)
+            self.assertIn("KILL", expected_label)
+            self.assertIn("KILL", app.var_mm_status.get())
+
+            # Clear trails clears hitboxes and data
+            app._clear_minimap_trails()
+            self.assertEqual(app.last_trails_data, {})
+            self.assertEqual(app._mm_trail_hitboxes, [])
+
+            # Handling replay_imported updates timeline, undo stack, and switches to Lint tab
+            app.movie_commands = [{"record": "cmd", "tick": 5, "team": 0, "units": [1], "stop": True}]
+            imported_mv = {
+                "header": {"record": "header", "mapName": "mission_1", "initialSeed": 12345, "aiDifficulty": -2},
+                "commands": [
+                    {"record": "cmd", "tick": 20, "team": 0, "units": [10], "wp": {"type": "move", "x": 300.0, "y": 300.0}}
+                ],
+                "checkpoints": [],
+            }
+            app._handle_ui_replay_imported(
+                (
+                    {
+                        "ok": True,
+                        "mapName": "mission_1",
+                        "initialSeed": 12345,
+                        "aiDifficulty": -2,
+                        "importedCommands": 1,
+                        "skippedOtherTeamCommands": 3,
+                        "totalRcCommands": 4,
+                        "loadedIntoAgent": True,
+                        "lintStarted": True,
+                        "rewoundToTickZero": True,
+                        "movie": imported_mv,
+                        "warnings": [],
+                    },
+                    list(app.movie_commands),
+                    {"initialSeed": 99},
+                    {},
+                )
+            )
+            self.assertEqual(len(app.movie_commands), 1)
+            self.assertEqual(app.movie_commands[0]["tick"], 20)
+            self.assertTrue(app.undo_stack.can_undo)
+            self.assertEqual(app.notebook.select(), str(app.lint_tab))
+            self.assertIn("1 player cmds", app.var_toast.get())
+            self.assertIn("3 AI/other-team filtered", app.var_toast.get())
+            self.assertIn("rewound to T0", app.var_toast.get())
+
+            # Backfilled unitTags alone must enable Apply button even with 0 remappable issues & write_cp=False
+            app.var_lint_write_cp.set(False)
+            app._render_lint_report(
+                {
+                    "completed": True,
+                    "cancelled": False,
+                    "endTick": 600,
+                    "commandsChecked": 1,
+                    "issueCount": 0,
+                    "remappableCount": 0,
+                    "tagsBackfilledCount": 1,
+                    "checkpointCheckedCount": 0,
+                    "checkpointMismatchCount": 0,
+                    "computedCheckpointCount": 0,
+                    "elapsedMs": 10,
+                    "issues": [],
+                    "checkpoints": [],
+                }
+            )
+            self.assertEqual(str(app.btn_lint_apply["state"]), "normal")
+            self.assertIn("Tags: +1", app.var_lint_status.get())
+
+            # Sparse/partial unitTags (e.g. from Lint backfill when one actor in a selection was missing)
+            # must never raise TypeError in _apply_movie / _refresh_command_table or branch diff summaries.
+            from companion.branches import format_command_brief
+
+            sparse_cmd = {
+                "record": "cmd",
+                "tick": 1564,
+                "team": 0,
+                "units": [189, 159],
+                "unitTags": ["hoverTank#1", None],
+                "wp": {"type": "move", "x": 500.0, "y": 400.0},
+            }
+            app._apply_movie(
+                {
+                    "header": {"record": "header", "mapName": "mission_1", "initialSeed": 12345},
+                    "commands": [sparse_cmd],
+                    "checkpoints": [],
+                }
+            )
+            rows = app.cmd_tree.get_children()
+            self.assertEqual(len(rows), 1)
+            row_vals = app.cmd_tree.item(rows[0], "values")
+            self.assertEqual(row_vals[3], "hoverTank#1, #159")
+            self.assertEqual(format_command_brief(sparse_cmd), "[hoverTank#1(189),159] move -> (500, 400)")
+
+    def test_v120_import_replay_cli_arg_parsing_and_mock_rpc(self) -> None:
+        from unittest import mock
+
+        from companion import import_replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = Path(tmp) / "match.replay"
+            rep.write_bytes(b"fake-replay-bytes")
+            default_out = import_replay.resolve_default_output_path(rep, "")
+            self.assertEqual(default_out.name, "match_imported.rwtas")
+
+            parser = import_replay.build_arg_parser()
+            parsed = parser.parse_args(
+                ["--replay", str(rep), "--player-team", "0", "--no-load", "--json"]
+            )
+            self.assertEqual(parsed.player_team, 0)
+            self.assertTrue(parsed.no_load)
+            self.assertTrue(parsed.json_output)
+
+            fake_cli = mock.MagicMock()
+            fake_cli.import_replay.return_value = {
+                "ok": True,
+                "mapName": "mission_1",
+                "gameMode": "campaign",
+                "initialSeed": 12345,
+                "aiDifficulty": -2,
+                "importedCommands": 12,
+                "skippedOtherTeamCommands": 8,
+                "totalRcCommands": 20,
+                "includeAllTeams": False,
+                "filterTeamId": 0,
+                "endTick": 600,
+                "outputPath": str(default_out),
+                "warnings": [],
+            }
+            import io
+            from contextlib import redirect_stdout
+
+            buf = io.StringIO()
+            with mock.patch.object(import_replay, "_wait_for_ipc_ready", return_value=fake_cli):
+                with redirect_stdout(buf):
+                    rc = import_replay.main(["--replay", str(rep), "--no-load"])
+            self.assertEqual(rc, 0)
+            self.assertIn("12 player cmds imported", buf.getvalue())
+            self.assertIn("8 AI/other-team filtered", buf.getvalue())
+            fake_cli.import_replay.assert_called_once()
+            fake_cli.close.assert_called_once()
+
+    def test_toast_banner_visibility_wrapping_and_semantic_styles(self) -> None:
+        from types import SimpleNamespace
+
+        from companion.tastudio_app import classify_toast_style
+
+        self.assertEqual(classify_toast_style("Imported 65 player cmds (60 AI/other-team filtered)")["badge"], "OK")
+        self.assertEqual(
+            classify_toast_style("MAP MISMATCH: Imported 88 player cmds — load mission_5 first")["badge"], "WARN"
+        )
+        self.assertEqual(classify_toast_style("SEEK -> T600")["badge"], "INFO")
+
+        with _open_tastudio_app() as app:
+            self.assertFalse(app._toast_banner_visible)
+            self.assertEqual(app.banner_host.winfo_manager(), "")
+
+            long_msg = (
+                "Imported 65 player cmds (60 AI/other-team filtered) — "
+                "l010;[demo]mission_1__-__Dividing_River, seed=470573426, aiDiff=-2 (rewound to T0)"
+            )
+            app._set_local_toast(long_msg, hold_seconds=5.0)
+            self.assertTrue(app._toast_banner_visible)
+            self.assertEqual(app.banner_host.winfo_manager(), "pack")
+            self.assertEqual(app.lbl_toast_badge.cget("text"), "OK")
+
+            # Simulate narrowing window to 800px: wraplength must tighten so message never clips
+            app._update_banner_wraplengths(SimpleNamespace(width=800))
+            self.assertLessEqual(int(app.lbl_toast.cget("wraplength")), 680)
+            self.assertLessEqual(int(app.lbl_telemetry.cget("wraplength")), 780)
+
+            # Warning toast switches badge and accent cleanly
+            app._set_local_toast("MAP MISMATCH: load mission_5 first", hold_seconds=5.0)
+            self.assertEqual(app.lbl_toast_badge.cget("text"), "WARN")
+
+            # Dismiss clears text and unpacks banner_host so zero empty gap remains
+            app._dismiss_toast()
+            self.assertEqual(app.var_toast.get(), "")
+            self.assertFalse(app._toast_banner_visible)
+            self.assertEqual(app.banner_host.winfo_manager(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

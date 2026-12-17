@@ -2,24 +2,71 @@ package rwtas.bridge;
 
 import rwtas.core.HookHealth;
 import rwtas.core.TasLogger;
+import rwtas.core.UnitTrailBuffer;
 import rwtas.determinism.TasRng;
 import rwtas.mappings.Rw115Mappings;
 import rwtas.movie.MovieHeader;
 import rwtas.movie.TasCommand;
 import rwtas.movie.UnitTracker;
+import rwtas.replay.ReplayImporter;
 import rwtas.savestate.SavestateSidecar;
 
 import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Public façade over package-internal reflection bridges to Rusted Warfare 1.15 engine state.
  * Uses ONLY symbolic constants from {@link Rw115Mappings} (via {@link RwHandles}).
  */
 public final class EngineBridge {
+
+    /** Immutable lightweight read-only snapshot used by the in-game Slick2D Tactical Range/Sight Overlay. */
+    public static final class TacticalUnitRing {
+        public final long unitId;
+        public final int teamId;
+        public final boolean isPlayerTeam;
+        public final boolean isEnemy;
+        public final boolean isNeutral;
+        public final boolean selected;
+        public final boolean canAttack;
+        public final float attackRange;
+        public final float sightRange;
+        public final float x;
+        public final float y;
+        public final boolean fogVisible;
+
+        public TacticalUnitRing(
+                long unitId,
+                int teamId,
+                boolean isPlayerTeam,
+                boolean isEnemy,
+                boolean isNeutral,
+                boolean selected,
+                boolean canAttack,
+                float attackRange,
+                float sightRange,
+                float x,
+                float y,
+                boolean fogVisible) {
+            this.unitId = unitId;
+            this.teamId = teamId;
+            this.isPlayerTeam = isPlayerTeam;
+            this.isEnemy = isEnemy;
+            this.isNeutral = isNeutral;
+            this.selected = selected;
+            this.canAttack = canAttack;
+            this.attackRange = attackRange;
+            this.sightRange = sightRange;
+            this.x = x;
+            this.y = y;
+            this.fogVisible = fogVisible;
+        }
+    }
 
     private EngineBridge() {
     }
@@ -508,6 +555,15 @@ public final class EngineBridge {
         TeamAiSidecarBridge.clearAllTeamSlots();
     }
 
+    /**
+     * Synchronizes every live team's cached unit-cap ({@code TeamStats.unitCap}) with the engine's
+     * configured unit cap immediately after level load so Tick-0 multi-unit queues match RW's
+     * {@code GameSaver}/{@code ReplayEngine} behavior instead of hitting the uninitialized cap of 5.
+     */
+    public static void syncTeamUnitCaps() {
+        TeamAiSidecarBridge.syncTeamUnitCaps();
+    }
+
     public static void syncUnlockedAiDifficulty(Object engine) {
         TeamAiSidecarBridge.syncUnlockedAiDifficulty(engine);
     }
@@ -650,6 +706,31 @@ public final class EngineBridge {
 
     public static boolean isReplayHasGameSetup(Object engine) {
         return ReplayBridge.isReplayHasGameSetup(engine);
+    }
+
+    public static ReplayImporter.ParsedReplay parseReplayFile(
+            File replayFile,
+            Integer filterTeamOverride,
+            boolean includeAllTeams,
+            boolean includeSystemCommands) throws IOException {
+        return ReplayBridge.parseReplayFile(
+                replayFile, filterTeamOverride, includeAllTeams, includeSystemCommands);
+    }
+
+    public static List<TacticalUnitRing> captureTacticalRingUnits(Object engine) {
+        return TelemetryBridge.captureTacticalRingUnits(engine);
+    }
+
+    public static List<UnitTrailBuffer.UnitSample> captureUnitTrailSamples(Object engine) {
+        return TelemetryBridge.captureUnitTrailSamples(engine);
+    }
+
+    public static Set<Long> getSelectedUnitIds(Object engine) {
+        return TelemetryBridge.getSelectedUnitIds(engine);
+    }
+
+    public static void captureSupportedActionsByUnitType(Object engine, Map<String, Set<String>> cache) {
+        TelemetryBridge.captureSupportedActionsByUnitType(engine, cache);
     }
 
     public static List<Map<String, Object>> captureUnitTelemetry(

@@ -185,6 +185,110 @@ public final class MovieLinter {
         }
     }
 
+    /** Inferred command-intent profile for a unit ID across the movie (for untagged .replay remapping). */
+    public static final class UnitIntentProfile {
+        public boolean mustBeBuilding;
+        public boolean mustBeMobile;
+        public int firstCommandTick = Integer.MAX_VALUE;
+        public final Set<String> actionIds = new HashSet<String>();
+        public final Set<Long> coSelectedIds = new HashSet<Long>();
+    }
+
+    /** Per-pass stateful context for untagged replay-import remapping and sticky ID resolution. */
+    public static final class LintSessionState {
+        public final Map<Long, UnitIntentProfile> profiles = new HashMap<Long, UnitIntentProfile>();
+        public final Set<Long> t0UnitIds = new HashSet<Long>();
+        public final Set<Long> allMovieUnitIds = new HashSet<Long>();
+        public final Set<Long> directlyMatchedOriginalIds = new HashSet<Long>();
+        public final Map<Long, Long> stickyIdMap = new HashMap<Long, Long>();
+        public final Set<Long> claimedRemapTargets = new HashSet<Long>();
+        public final Map<Long, Long> enemyStickyIdMap = new HashMap<Long, Long>();
+        public final Set<Long> enemyClaimedRemapTargets = new HashSet<Long>();
+        public final Map<String, Set<String>> supportedActionsByUnitType = new HashMap<String, Set<String>>();
+        public long maxT0UnitId;
+        public long runningIdOffset;
+        public boolean hasRunningOffset;
+
+        public static LintSessionState fromMovieAndT0Units(
+                TasMovie movie, List<UnitTracker.LiveUnitInfo> t0Units) {
+            LintSessionState st = new LintSessionState();
+            if (t0Units != null) {
+                for (int i = 0; i < t0Units.size(); i++) {
+                    UnitTracker.LiveUnitInfo u = t0Units.get(i);
+                    if (u != null) {
+                        st.t0UnitIds.add(Long.valueOf(u.unitId));
+                        if (u.unitId > st.maxT0UnitId) {
+                            st.maxT0UnitId = u.unitId;
+                        }
+                    }
+                }
+            }
+            if (movie == null) {
+                return st;
+            }
+            List<TasCommand> all = movie.getAllCommandsSorted();
+            for (int cIdx = 0; cIdx < all.size(); cIdx++) {
+                TasCommand cmd = all.get(cIdx);
+                if (cmd == null) {
+                    continue;
+                }
+                for (int i = 0; i < cmd.unitIds.length; i++) {
+                    Long idObj = Long.valueOf(cmd.unitIds[i]);
+                    st.allMovieUnitIds.add(idObj);
+                    UnitIntentProfile p = st.getOrCreateProfile(idObj);
+                    if (cmd.tick < p.firstCommandTick) {
+                        p.firstCommandTick = cmd.tick;
+                    }
+                    if (cmd.actionId != null && !cmd.actionId.isEmpty()) {
+                        p.actionIds.add(cmd.actionId);
+                        if (cmd.actionId.startsWith("u_")) {
+                            p.mustBeBuilding = true;
+                        }
+                    }
+                    if (cmd.rallyX != null && cmd.rallyY != null) {
+                        p.mustBeBuilding = true;
+                    }
+                    if (cmd.waypoint != null) {
+                        String wt = cmd.waypoint.type;
+                        if ("move".equals(wt) || "attackMove".equals(wt) || "patrol".equals(wt)
+                                || "build".equals(wt) || "reclaim".equals(wt)) {
+                            p.mustBeMobile = true;
+                        }
+                    }
+                    for (int j = 0; j < cmd.unitIds.length; j++) {
+                        if (j != i) {
+                            p.coSelectedIds.add(Long.valueOf(cmd.unitIds[j]));
+                        }
+                    }
+                }
+                if (cmd.waypoint != null && cmd.waypoint.targetUnitId >= 0L) {
+                    Long tidObj = Long.valueOf(cmd.waypoint.targetUnitId);
+                    UnitIntentProfile tp = st.getOrCreateProfile(tidObj);
+                    if (cmd.tick < tp.firstCommandTick) {
+                        tp.firstCommandTick = cmd.tick;
+                    }
+                    if ("repair".equals(cmd.waypoint.type) && cmd.unitIds.length == 1
+                            && st.t0UnitIds.contains(Long.valueOf(cmd.unitIds[0]))) {
+                        // Repair bay / builder repairing a newly constructed building
+                        if (cmd.waypoint.targetUnitId > st.maxT0UnitId) {
+                            tp.mustBeBuilding = true;
+                        }
+                    }
+                }
+            }
+            return st;
+        }
+
+        private UnitIntentProfile getOrCreateProfile(Long idObj) {
+            UnitIntentProfile p = profiles.get(idObj);
+            if (p == null) {
+                p = new UnitIntentProfile();
+                profiles.put(idObj, p);
+            }
+            return p;
+        }
+    }
+
     /** Immutable snapshot of a completed (or cancelled) lint pass. */
     public static final class LintReport {
         public final boolean completed;
@@ -193,6 +297,7 @@ public final class MovieLinter {
         public final int endTick;
         public final int commandsChecked;
         public final int remappedCommandCount;
+        public final int tagsBackfilledCount;
         public final long elapsedMs;
         public final List<LintIssue> issues;
         public final List<CheckpointCheck> checkpoints;
@@ -208,6 +313,7 @@ public final class MovieLinter {
                 int endTick,
                 int commandsChecked,
                 int remappedCommandCount,
+                int tagsBackfilledCount,
                 long elapsedMs,
                 List<LintIssue> issues,
                 List<CheckpointCheck> checkpoints,
@@ -220,6 +326,7 @@ public final class MovieLinter {
             this.endTick = endTick;
             this.commandsChecked = commandsChecked;
             this.remappedCommandCount = remappedCommandCount;
+            this.tagsBackfilledCount = tagsBackfilledCount;
             this.elapsedMs = elapsedMs;
             this.issues = Collections.unmodifiableList(new ArrayList<LintIssue>(issues));
             this.checkpoints = Collections.unmodifiableList(new ArrayList<CheckpointCheck>(checkpoints));
@@ -268,6 +375,8 @@ public final class MovieLinter {
 
     private int commandsChecked;
     private int remappedCommandCount;
+    private int tagsBackfilledCount;
+    private LintSessionState sessionState;
     private final Set<Long> seenUnitIds = new HashSet<Long>();
     private final List<LintIssue> activeIssues = new ArrayList<LintIssue>();
     private final List<CheckpointCheck> activeCheckpoints = new ArrayList<CheckpointCheck>();
@@ -298,6 +407,8 @@ public final class MovieLinter {
         currentTick = 0;
         endTick = 0;
         restoredMovieModePending = false;
+        tagsBackfilledCount = 0;
+        sessionState = null;
         seenUnitIds.clear();
         activeIssues.clear();
         activeCheckpoints.clear();
@@ -376,6 +487,7 @@ public final class MovieLinter {
         this.startNanos = System.nanoTime();
         this.commandsChecked = 0;
         this.remappedCommandCount = 0;
+        this.tagsBackfilledCount = 0;
         this.seenUnitIds.clear();
         this.activeIssues.clear();
         this.activeCheckpoints.clear();
@@ -384,10 +496,12 @@ public final class MovieLinter {
         this.existingCheckpoints.putAll(movie.getCheckpoints());
         this.remappedByTickSeq.clear();
 
-        // Seed seenUnitIds with Tick-0 live units
+        // Seed seenUnitIds & untagged replay-remap session state with Tick-0 live units
         List<UnitTracker.LiveUnitInfo> t0Units = EngineBridge.listLiveUnits(engine);
         mm.getUnitTracker().scan(t0Units, 0);
         recordSeenUnits(t0Units);
+        this.sessionState = LintSessionState.fromMovieAndT0Units(movie, t0Units);
+        EngineBridge.captureSupportedActionsByUnitType(engine, this.sessionState.supportedActionsByUnitType);
 
         // Verify Tick-0 checkpoint if present
         if (this.verifyCheckpoints && this.existingCheckpoints.containsKey(Integer.valueOf(0))) {
@@ -460,6 +574,9 @@ public final class MovieLinter {
         List<UnitTracker.LiveUnitInfo> liveUnits = EngineBridge.listLiveUnits(engine);
         mm.getUnitTracker().scan(liveUnits, tick);
         recordSeenUnits(liveUnits);
+        if (this.sessionState != null) {
+            EngineBridge.captureSupportedActionsByUnitType(engine, this.sessionState.supportedActionsByUnitType);
+        }
 
         List<TasCommand> remappedOut = new ArrayList<TasCommand>(scripted.size());
         int changed = lintCommandsAtTick(
@@ -470,15 +587,27 @@ public final class MovieLinter {
                 liveUnits,
                 seenUnitIds,
                 activeIssues,
-                remappedOut);
+                remappedOut,
+                this.sessionState);
         commandsChecked += scripted.size();
         remappedCommandCount += changed;
+        boolean hasIdRemap = changed > 0;
         for (int i = 0; i < scripted.size(); i++) {
             TasCommand orig = scripted.get(i);
             TasCommand prop = remappedOut.get(i);
             if (!orig.equals(prop)) {
                 remappedByTickSeq.put(tick + ":" + orig.seq, prop);
+                if (orig.unitTags == null && prop.unitTags != null) {
+                    tagsBackfilledCount++;
+                }
             }
+        }
+        // Execute proposed ID remaps inline inside the lint simulation so fixing an early
+        // factory shift (e.g. T76 landFactory#2) lets downstream produced units spawn & remap cleanly.
+        if (hasIdRemap) {
+            mm.setLintTickOverrides(tick, remappedOut);
+        } else {
+            mm.clearLintTickOverrides();
         }
     }
 
@@ -555,14 +684,18 @@ public final class MovieLinter {
         int earliestDiff = -1;
         int invalidated = 0;
         int remapped = 0;
-        if (applyRemaps && report.remappedCommandCount > 0) {
-            earliestDiff = movie.replaceAllCommandsAndDiff(report.proposedCommands);
-            remapped = report.remappedCommandCount;
-            if (earliestDiff >= 0) {
-                invalidated = runtime.getSavestateManager().getGreenzone().truncateAfter(Math.max(0, earliestDiff));
-            }
-            if (incrementRerecord) {
-                movie.incrementRerecordCount();
+        if (applyRemaps && (report.remappedCommandCount > 0 || report.tagsBackfilledCount > 0)) {
+            int diffTick = movie.replaceAllCommandsAndDiff(report.proposedCommands);
+            if (report.remappedCommandCount > 0) {
+                int remapTick = findEarliestRemapTick(report.issues);
+                earliestDiff = remapTick >= 0 ? remapTick : diffTick;
+                remapped = report.remappedCommandCount;
+                if (earliestDiff >= 0) {
+                    invalidated = runtime.getSavestateManager().getGreenzone().truncateAfter(Math.max(0, earliestDiff));
+                }
+                if (incrementRerecord) {
+                    movie.incrementRerecordCount();
+                }
             }
         }
         // Register any newly discovered units into the movie registry
@@ -592,6 +725,20 @@ public final class MovieLinter {
                 invalidated,
                 movie.getTotalCommandCount(),
                 null);
+    }
+
+    static int findEarliestRemapTick(List<LintIssue> issues) {
+        if (issues == null || issues.isEmpty()) {
+            return -1;
+        }
+        int earliest = Integer.MAX_VALUE;
+        for (int i = 0; i < issues.size(); i++) {
+            LintIssue iss = issues.get(i);
+            if (iss != null && iss.hasProposal() && iss.tick < earliest) {
+                earliest = iss.tick;
+            }
+        }
+        return earliest == Integer.MAX_VALUE ? -1 : earliest;
     }
 
     /**
@@ -667,6 +814,7 @@ public final class MovieLinter {
         m.put("applied", Boolean.valueOf(r.applied));
         m.put("commandsChecked", Integer.valueOf(r.commandsChecked));
         m.put("remappedCommandCount", Integer.valueOf(r.remappedCommandCount));
+        m.put("tagsBackfilledCount", Integer.valueOf(r.tagsBackfilledCount));
         m.put("issueCount", Integer.valueOf(r.issues.size()));
         m.put("remappableCount", Integer.valueOf(r.getRemappableIssueCount()));
         m.put("checkpointCheckedCount", Integer.valueOf(r.checkpoints.size()));
@@ -705,6 +853,20 @@ public final class MovieLinter {
             Set<Long> seenUnitIds,
             List<LintIssue> outIssues,
             List<TasCommand> outProposedCommands) {
+        return lintCommandsAtTick(
+                tick, commandsAtTick, movie, tracker, liveUnits, seenUnitIds, outIssues, outProposedCommands, null);
+    }
+
+    public static int lintCommandsAtTick(
+            int tick,
+            List<TasCommand> commandsAtTick,
+            TasMovie movie,
+            UnitTracker tracker,
+            List<UnitTracker.LiveUnitInfo> liveUnits,
+            Set<Long> seenUnitIds,
+            List<LintIssue> outIssues,
+            List<TasCommand> outProposedCommands,
+            LintSessionState session) {
         if (commandsAtTick == null || commandsAtTick.isEmpty()) {
             return 0;
         }
@@ -718,30 +880,112 @@ public final class MovieLinter {
             }
         }
 
+        // Pre-mark verbatim live matches across ALL commands on this tick so a missing/pre-spawn unit
+        // in seq=1 never steals a unit that was already validly commanded in seq=0.
+        Set<Long> claimedTickActorIds = new HashSet<Long>();
+        Map<Long, UnitTracker.RemapMatch> tickRemapByOrigId = new HashMap<Long, UnitTracker.RemapMatch>();
+        for (TasCommand cmd : commandsAtTick) {
+            for (int i = 0; i < cmd.unitIds.length; i++) {
+                long uid = cmd.unitIds[i];
+                Long uidObj = Long.valueOf(uid);
+                if (session != null && session.stickyIdMap.containsKey(uidObj)) {
+                    Long mapped = session.stickyIdMap.get(uidObj);
+                    if (mapped != null) {
+                        claimedTickActorIds.add(mapped);
+                    }
+                    continue;
+                }
+                if (session != null && session.claimedRemapTargets.contains(uidObj)) {
+                    continue;
+                }
+                UnitTracker.LiveUnitInfo live = liveById.get(uidObj);
+                if (live != null && live.teamId == cmd.teamId && live.orderable && !live.cannotBeOrdered) {
+                    String tagHint = (cmd.unitTags != null && i < cmd.unitTags.length) ? cmd.unitTags[i] : null;
+                    UnitMetadata exp = lookupExpectedActorMetadata(movie, uid, tagHint, cmd.teamId);
+                    UnitIntentProfile prof = session != null ? session.profiles.get(uidObj) : null;
+                    boolean ok = (exp != null)
+                            ? isMatchingActorIdentity(exp, live, cmd.teamId, tracker, liveUnits)
+                            : !conflictsWithIntent(live, cmd, prof, session);
+                    if (ok) {
+                        claimedTickActorIds.add(uidObj);
+                        if (session != null) {
+                            session.directlyMatchedOriginalIds.add(uidObj);
+                        }
+                    }
+                }
+            }
+        }
+
         int changedCommands = 0;
         for (TasCommand cmd : commandsAtTick) {
             long[] newUnitIds = cmd.unitIds.clone();
             String[] newUnitTags = cmd.unitTags != null ? cmd.unitTags.clone() : null;
             boolean actorsChanged = lintActorUnitIds(
                     tick, cmd, movie, tracker, liveUnits, liveById, seenUnitIds,
-                    newUnitIds, newUnitTags, outIssues);
+                    claimedTickActorIds, tickRemapByOrigId, newUnitIds, newUnitTags, outIssues, session);
 
             TasWaypoint newWaypoint = lintWaypointTarget(
-                    tick, cmd, movie, tracker, liveUnits, liveById, seenUnitIds, outIssues);
+                    tick, cmd, movie, tracker, liveUnits, liveById, seenUnitIds, outIssues, session);
             boolean wpChanged = !java.util.Objects.equals(newWaypoint, cmd.waypoint);
 
             long newActionTarget = lintActionTarget(
                     tick, cmd, movie, tracker, liveUnits, liveById, seenUnitIds, outIssues);
             boolean actionTargetChanged = newActionTarget != cmd.actionTargetUnitId;
 
+            boolean tagsChanged = false;
+            if (session != null && tracker != null && newUnitIds.length > 0) {
+                String[] filled = backfillUnitTags(
+                        newUnitIds, newUnitTags, cmd.teamId, tracker, liveById, seenUnitIds);
+                if (filled != null && !java.util.Arrays.equals(filled, cmd.unitTags)) {
+                    newUnitTags = filled;
+                    tagsChanged = true;
+                }
+            }
+
             if (actorsChanged || wpChanged || actionTargetChanged) {
                 changedCommands++;
+                outProposedCommands.add(cmd.withRemapped(newUnitIds, newUnitTags, newWaypoint, newActionTarget));
+            } else if (tagsChanged) {
                 outProposedCommands.add(cmd.withRemapped(newUnitIds, newUnitTags, newWaypoint, newActionTarget));
             } else {
                 outProposedCommands.add(cmd);
             }
         }
         return changedCommands;
+    }
+
+    private static String[] backfillUnitTags(
+            long[] unitIds,
+            String[] existingTags,
+            int commandTeamId,
+            UnitTracker tracker,
+            Map<Long, UnitTracker.LiveUnitInfo> liveById,
+            Set<Long> seenUnitIds) {
+        String[] out = existingTags != null ? existingTags.clone() : new String[unitIds.length];
+        boolean anyFilled = false;
+        boolean anyPresent = false;
+        for (int i = 0; i < unitIds.length; i++) {
+            if (out[i] != null && !out[i].isEmpty()) {
+                anyPresent = true;
+                continue;
+            }
+            Long key = Long.valueOf(unitIds[i]);
+            boolean knownLive = liveById.containsKey(key);
+            boolean knownSeen = seenUnitIds != null && seenUnitIds.contains(key);
+            if (knownLive || knownSeen) {
+                UnitMetadata meta = tracker.getById(unitIds[i]);
+                if (meta != null && meta.teamId >= 0 && meta.teamId != commandTeamId) {
+                    continue;
+                }
+                String liveTag = tracker.getTagForId(unitIds[i]);
+                if (liveTag != null && !liveTag.isEmpty()) {
+                    out[i] = liveTag;
+                    anyFilled = true;
+                    anyPresent = true;
+                }
+            }
+        }
+        return (anyFilled && anyPresent) ? out : null;
     }
 
     private static boolean lintActorUnitIds(
@@ -752,15 +996,18 @@ public final class MovieLinter {
             List<UnitTracker.LiveUnitInfo> liveUnits,
             Map<Long, UnitTracker.LiveUnitInfo> liveById,
             Set<Long> seenUnitIds,
+            Set<Long> claimedTickActorIds,
+            Map<Long, UnitTracker.RemapMatch> tickRemapByOrigId,
             long[] newUnitIds,
             String[] newUnitTags,
-            List<LintIssue> outIssues) {
-        Set<Long> claimedActorIds = new HashSet<Long>();
+            List<LintIssue> outIssues,
+            LintSessionState session) {
+        Set<Long> claimedActorIds = new HashSet<Long>(claimedTickActorIds);
         for (int i = 0; i < cmd.unitIds.length; i++) {
             UnitTracker.LiveUnitInfo live = liveById.get(Long.valueOf(cmd.unitIds[i]));
             if (live != null && live.teamId == cmd.teamId && live.orderable && !live.cannotBeOrdered) {
                 String tagHint = (cmd.unitTags != null && i < cmd.unitTags.length) ? cmd.unitTags[i] : null;
-                UnitMetadata exp = lookupExpectedMetadata(movie, cmd.unitIds[i], tagHint);
+                UnitMetadata exp = lookupExpectedActorMetadata(movie, cmd.unitIds[i], tagHint, cmd.teamId);
                 if (exp == null || isMatchingActorIdentity(exp, live, cmd.teamId, tracker, liveUnits)) {
                     claimedActorIds.add(Long.valueOf(cmd.unitIds[i]));
                 }
@@ -770,22 +1017,75 @@ public final class MovieLinter {
         boolean changed = false;
         for (int i = 0; i < cmd.unitIds.length; i++) {
             long uid = cmd.unitIds[i];
+            Long uidObj = Long.valueOf(uid);
             String tagHint = (cmd.unitTags != null && i < cmd.unitTags.length) ? cmd.unitTags[i] : null;
-            UnitMetadata expected = lookupExpectedMetadata(movie, uid, tagHint);
-            UnitTracker.LiveUnitInfo actual = liveById.get(Long.valueOf(uid));
+            UnitMetadata expected = lookupExpectedActorMetadata(movie, uid, tagHint, cmd.teamId);
+            UnitTracker.LiveUnitInfo actual = liveById.get(uidObj);
             String fieldName = "unitIds[" + i + "]";
+
+            // Sticky remap check for untagged replays: if this original ID already remapped earlier,
+            // keep following the remapped unit (even if some unrelated unit later occupies the old ID).
+            if (expected == null && session != null && session.stickyIdMap.containsKey(uidObj)) {
+                Long mappedObj = session.stickyIdMap.get(uidObj);
+                long mappedId = mappedObj != null ? mappedObj.longValue() : -1L;
+                UnitTracker.LiveUnitInfo mappedLive = mappedId >= 0L ? liveById.get(Long.valueOf(mappedId)) : null;
+                if (mappedLive != null && mappedLive.teamId == cmd.teamId
+                        && mappedLive.orderable && !mappedLive.cannotBeOrdered) {
+                    String mappedTag = tracker != null ? tracker.getTagForId(mappedId) : null;
+                    UnitTracker.RemapMatch sticky = new UnitTracker.RemapMatch(
+                            mappedId, mappedTag, "sticky_remap", 0.0);
+                    long proposedId = applyActorProposal(i, uid, sticky, claimedActorIds, newUnitIds, newUnitTags, true);
+                    if (proposedId >= 0L) {
+                        changed = true;
+                        claimedTickActorIds.add(Long.valueOf(proposedId));
+                        tickRemapByOrigId.put(uidObj, sticky);
+                    }
+                    outIssues.add(new LintIssue(
+                            tick, cmd.seq, "error", "SHIFTED_ACTOR", fieldName, uid,
+                            tagHint, mappedLive.unitType, actual != null ? actual.unitType : null,
+                            mappedId, mappedTag, "sticky_remap",
+                            "Actor unit #" + uid + " followed sticky remap -> #" + mappedId
+                                    + (mappedTag != null ? (" (" + mappedTag + ")") : "") + " at T" + tick + "."));
+                    continue;
+                }
+                if (mappedId >= 0L && seenUnitIds != null && seenUnitIds.contains(Long.valueOf(mappedId))) {
+                    String mappedTag = tracker != null ? tracker.getTagForId(mappedId) : null;
+                    UnitTracker.RemapMatch deadSticky = new UnitTracker.RemapMatch(
+                            mappedId, mappedTag, "sticky_remap_dead", 0.0);
+                    long proposedId = applyActorProposal(
+                            i, uid, deadSticky, claimedActorIds, newUnitIds, newUnitTags, true);
+                    if (proposedId >= 0L) {
+                        changed = true;
+                        tickRemapByOrigId.put(uidObj, deadSticky);
+                    }
+                    outIssues.add(new LintIssue(
+                            tick, cmd.seq, "error", "DEAD_ACTOR", fieldName, uid,
+                            tagHint, null, null,
+                            proposedId >= 0L ? proposedId : -1L,
+                            mappedTag,
+                            proposedId >= 0L ? "sticky_remap_dead" : null,
+                            "Remapped actor #" + uid + " (-> #" + mappedId
+                                    + (mappedTag != null ? (" " + mappedTag) : "")
+                                    + ") died before T" + tick + "."));
+                    continue;
+                }
+            }
 
             if (actual == null) {
                 changed |= handleMissingActor(
-                        tick, cmd, i, uid, tagHint, fieldName, expected, tracker, liveUnits,
-                        seenUnitIds, claimedActorIds, newUnitIds, newUnitTags, outIssues);
+                        tick, cmd, i, uid, tagHint, fieldName, expected, tracker, liveUnits, liveById,
+                        seenUnitIds, claimedActorIds, claimedTickActorIds, tickRemapByOrigId,
+                        newUnitIds, newUnitTags, outIssues, session);
             } else if (expected != null && !isMatchingActorIdentity(expected, actual, cmd.teamId, tracker, liveUnits)) {
-                UnitTracker.RemapMatch match = tracker != null
-                        ? tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds)
-                        : null;
+                UnitTracker.RemapMatch match = tickRemapByOrigId.get(uidObj);
+                if (match == null && tracker != null) {
+                    match = tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds);
+                }
                 long proposedId = applyActorProposal(i, uid, match, claimedActorIds, newUnitIds, newUnitTags, true);
                 if (proposedId >= 0L) {
                     changed = true;
+                    claimedTickActorIds.add(Long.valueOf(proposedId));
+                    tickRemapByOrigId.put(uidObj, match);
                 }
                 outIssues.add(new LintIssue(
                         tick, cmd.seq, "error", "SHIFTED_ACTOR", fieldName, uid,
@@ -796,13 +1096,46 @@ public final class MovieLinter {
                         "Unit ID #" + uid + " shifted: expected " + expected.tag + " (" + expected.unitType
                                 + ", team=" + expected.teamId + ") but live unit is (" + actual.unitType
                                 + ", team=" + actual.teamId + ")."));
-            } else if (actual.teamId != cmd.teamId) {
-                UnitTracker.RemapMatch match = (tracker != null && expected != null)
-                        ? tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds)
-                        : null;
-                long proposedId = applyActorProposal(i, uid, match, claimedActorIds, newUnitIds, newUnitTags, false);
+            } else if (expected == null && session != null
+                    && (session.claimedRemapTargets.contains(uidObj)
+                            || conflictsWithIntent(actual, cmd, session.profiles.get(uidObj), session))) {
+                UnitTracker.RemapMatch match = tickRemapByOrigId.get(uidObj);
+                if (match == null) {
+                    match = findBestUntaggedMatch(
+                            tick, uid, cmd, cmd.teamId, true, false,
+                            tracker, liveUnits, liveById, seenUnitIds, claimedActorIds, session);
+                }
+                long proposedId = applyActorProposal(i, uid, match, claimedActorIds, newUnitIds, newUnitTags, true);
                 if (proposedId >= 0L) {
                     changed = true;
+                    claimedTickActorIds.add(Long.valueOf(proposedId));
+                    tickRemapByOrigId.put(uidObj, match);
+                }
+                outIssues.add(new LintIssue(
+                        tick, cmd.seq, "error", "SHIFTED_ACTOR", fieldName, uid,
+                        tagHint, null, actual.unitType,
+                        match != null ? match.unitId : -1L,
+                        match != null ? match.tag : null,
+                        match != null ? match.reason : null,
+                        "Untagged actor #" + uid + " collided with (" + actual.unitType
+                                + ") at T" + tick + "."));
+            } else if (actual.teamId != cmd.teamId) {
+                UnitTracker.RemapMatch match = tickRemapByOrigId.get(uidObj);
+                if (match == null) {
+                    if (tracker != null && expected != null) {
+                        match = tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds);
+                    } else if (expected == null && session != null) {
+                        match = findBestUntaggedMatch(
+                                tick, uid, cmd, cmd.teamId, true, false,
+                                tracker, liveUnits, liveById, seenUnitIds, claimedActorIds, session);
+                    }
+                }
+                long proposedId = applyActorProposal(
+                        i, uid, match, claimedActorIds, newUnitIds, newUnitTags, expected == null);
+                if (proposedId >= 0L) {
+                    changed = true;
+                    claimedTickActorIds.add(Long.valueOf(proposedId));
+                    tickRemapByOrigId.put(uidObj, match);
                 }
                 outIssues.add(new LintIssue(
                         tick, cmd.seq, "error", "WRONG_TEAM_ACTOR", fieldName, uid,
@@ -815,12 +1148,26 @@ public final class MovieLinter {
                         "Actor unit #" + uid + " (" + actual.unitType + ") belongs to team " + actual.teamId
                                 + ", expected command team " + cmd.teamId + "."));
             } else if (!actual.orderable || actual.cannotBeOrdered) {
+                UnitTracker.RemapMatch match = tickRemapByOrigId.get(uidObj);
+                if (match == null && expected == null && session != null) {
+                    match = findBestUntaggedMatch(
+                            tick, uid, cmd, cmd.teamId, true, false,
+                            tracker, liveUnits, liveById, seenUnitIds, claimedActorIds, session);
+                }
+                long proposedId = applyActorProposal(i, uid, match, claimedActorIds, newUnitIds, newUnitTags, true);
+                if (proposedId >= 0L) {
+                    changed = true;
+                    claimedTickActorIds.add(Long.valueOf(proposedId));
+                    tickRemapByOrigId.put(uidObj, match);
+                }
                 outIssues.add(new LintIssue(
                         tick, cmd.seq, "warning", "NON_ORDERABLE_ACTOR", fieldName, uid,
                         expected != null ? expected.tag : tagHint,
                         expected != null ? expected.unitType : null,
                         actual.unitType,
-                        -1L, null, null,
+                        match != null ? match.unitId : -1L,
+                        match != null ? match.tag : null,
+                        match != null ? match.reason : null,
                         "Actor unit #" + uid + " (" + actual.unitType + ") is not orderable at T" + tick + "."));
             }
         }
@@ -837,14 +1184,20 @@ public final class MovieLinter {
             UnitMetadata expected,
             UnitTracker tracker,
             List<UnitTracker.LiveUnitInfo> liveUnits,
+            Map<Long, UnitTracker.LiveUnitInfo> liveById,
             Set<Long> seenUnitIds,
             Set<Long> claimedActorIds,
+            Set<Long> claimedTickActorIds,
+            Map<Long, UnitTracker.RemapMatch> tickRemapByOrigId,
             long[] newUnitIds,
             String[] newUnitTags,
-            List<LintIssue> outIssues) {
+            List<LintIssue> outIssues,
+            LintSessionState session) {
         String category;
         String detail;
-        if (seenUnitIds != null && seenUnitIds.contains(Long.valueOf(uid))) {
+        Long uidObj = Long.valueOf(uid);
+        boolean diedDirectly = seenUnitIds != null && seenUnitIds.contains(uidObj);
+        if (diedDirectly) {
             category = "DEAD_ACTOR";
             detail = "Actor unit #" + uid + " existed earlier in this replay and died before T" + tick + ".";
         } else if (expected != null && tick < expected.firstSeenTick) {
@@ -856,10 +1209,26 @@ public final class MovieLinter {
             detail = "Actor unit #" + uid + (expected != null ? (" (" + expected.tag + ")") : "")
                     + " not found live at T" + tick + ".";
         }
-        UnitTracker.RemapMatch match = (tracker != null && expected != null)
-                ? tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds)
-                : null;
+        UnitTracker.RemapMatch match = tickRemapByOrigId.get(uidObj);
+        if (match == null) {
+            if (tracker != null && expected != null) {
+                boolean exactSelfDied = diedDirectly
+                        && expected.tag != null
+                        && expected.tag.equals(tracker.getTagForId(uid));
+                if (!exactSelfDied) {
+                    match = tracker.findBestMatchDetailed(expected, liveUnits, true, claimedActorIds);
+                }
+            } else if (expected == null && session != null && !diedDirectly) {
+                match = findBestUntaggedMatch(
+                        tick, uid, cmd, cmd.teamId, true, false,
+                        tracker, liveUnits, liveById, seenUnitIds, claimedActorIds, session);
+            }
+        }
         long applied = applyActorProposal(index, uid, match, claimedActorIds, newUnitIds, newUnitTags, true);
+        if (applied >= 0L) {
+            claimedTickActorIds.add(Long.valueOf(applied));
+            tickRemapByOrigId.put(uidObj, match);
+        }
         outIssues.add(new LintIssue(
                 tick, cmd.seq, "error", category, fieldName, uid,
                 expected != null ? expected.tag : tagHint,
@@ -870,6 +1239,200 @@ public final class MovieLinter {
                 match != null ? match.reason : null,
                 detail));
         return applied >= 0L;
+    }
+
+    private static boolean conflictsWithIntent(
+            UnitTracker.LiveUnitInfo actual,
+            TasCommand cmd,
+            UnitIntentProfile profile,
+            LintSessionState session) {
+        if (actual == null) {
+            return false;
+        }
+        if (profile != null) {
+            if (profile.mustBeBuilding && !actual.building) {
+                return true;
+            }
+            if (profile.mustBeMobile && actual.building) {
+                return true;
+            }
+        }
+        if (cmd != null && cmd.actionId != null && !cmd.actionId.isEmpty() && session != null) {
+            Set<String> supported = session.supportedActionsByUnitType.get(actual.unitType);
+            if (supported != null && !supported.isEmpty() && !supported.contains(cmd.actionId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static UnitTracker.RemapMatch findBestUntaggedMatch(
+            int tick,
+            long origUid,
+            TasCommand cmd,
+            int desiredTeamId,
+            boolean requireOrderable,
+            boolean enemyTargetMode,
+            UnitTracker tracker,
+            List<UnitTracker.LiveUnitInfo> liveUnits,
+            Map<Long, UnitTracker.LiveUnitInfo> liveById,
+            Set<Long> seenUnitIds,
+            Set<Long> claimedIds,
+            LintSessionState session) {
+        if (session == null || liveUnits == null || liveUnits.isEmpty()) {
+            return null;
+        }
+        Long origKey = Long.valueOf(origUid);
+        Map<Long, Long> activeStickyMap = enemyTargetMode ? session.enemyStickyIdMap : session.stickyIdMap;
+        Set<Long> activeClaimedTargets = enemyTargetMode
+                ? session.enemyClaimedRemapTargets
+                : session.claimedRemapTargets;
+        if (activeStickyMap.containsKey(origKey)) {
+            Long mapped = activeStickyMap.get(origKey);
+            if (mapped != null) {
+                UnitTracker.LiveUnitInfo live = liveById.get(mapped);
+                if (live != null && (!requireOrderable || (live.orderable && !live.cannotBeOrdered))
+                        && (enemyTargetMode ? (live.teamId >= 0 && live.teamId != desiredTeamId)
+                                : live.teamId == desiredTeamId)) {
+                    String tag = tracker != null ? tracker.getTagForId(mapped.longValue()) : null;
+                    return new UnitTracker.RemapMatch(mapped.longValue(), tag, "sticky_remap", 0.0);
+                }
+                if (seenUnitIds != null && seenUnitIds.contains(mapped)) {
+                    return null;
+                }
+            }
+        }
+
+        UnitIntentProfile profile = session.profiles.get(origKey);
+        boolean postT0Expected = session.maxT0UnitId > 0L && origUid > session.maxT0UnitId;
+
+        // Collect unit types of co-selected live units in the same command for strong type affinity
+        Set<String> coSelectedTypes = new HashSet<String>();
+        if (cmd != null) {
+            for (int i = 0; i < cmd.unitIds.length; i++) {
+                long partner = cmd.unitIds[i];
+                if (partner == origUid) {
+                    continue;
+                }
+                Long pKey = Long.valueOf(partner);
+                Long resolvedPartner = session.stickyIdMap.containsKey(pKey) ? session.stickyIdMap.get(pKey) : pKey;
+                if (resolvedPartner != null) {
+                    UnitTracker.LiveUnitInfo pLive = liveById.get(resolvedPartner);
+                    if (pLive != null && pLive.teamId == desiredTeamId) {
+                        coSelectedTypes.add(pLive.unitType);
+                    }
+                }
+            }
+        }
+
+        long expectedId = origUid + (postT0Expected ? session.runningIdOffset : 0L);
+        UnitTracker.LiveUnitInfo best = null;
+        long bestScore = Long.MAX_VALUE;
+
+        for (int i = 0; i < liveUnits.size(); i++) {
+            UnitTracker.LiveUnitInfo cand = liveUnits.get(i);
+            if (cand == null) {
+                continue;
+            }
+            if (enemyTargetMode) {
+                if (cand.teamId < 0 || cand.teamId == desiredTeamId) {
+                    continue;
+                }
+            } else if (cand.teamId != desiredTeamId) {
+                continue;
+            }
+            if (requireOrderable && (!cand.orderable || cand.cannotBeOrdered)) {
+                continue;
+            }
+            Long candKey = Long.valueOf(cand.unitId);
+            if (claimedIds != null && claimedIds.contains(candKey)) {
+                continue;
+            }
+            if (activeClaimedTargets.contains(candKey)
+                    || (!enemyTargetMode && session.directlyMatchedOriginalIds.contains(candKey))) {
+                continue;
+            }
+            if (postT0Expected && cand.unitId <= session.maxT0UnitId) {
+                continue;
+            }
+            if (!postT0Expected && session.t0UnitIds.contains(candKey)
+                    && session.allMovieUnitIds.contains(candKey)) {
+                continue;
+            }
+            if (profile != null) {
+                if (profile.mustBeBuilding && !cand.building) {
+                    continue;
+                }
+                if (profile.mustBeMobile && cand.building) {
+                    continue;
+                }
+                if (!supportsAllProfileActions(cand.unitType, profile.actionIds, session)) {
+                    continue;
+                }
+            }
+            if (cmd != null && cmd.actionId != null && !cmd.actionId.isEmpty()) {
+                Set<String> sup = session.supportedActionsByUnitType.get(cand.unitType);
+                if (sup != null && !sup.isEmpty() && !sup.contains(cmd.actionId)) {
+                    continue;
+                }
+            }
+
+            long idDist = Math.abs(cand.unitId - expectedId);
+            if (idDist > 250L) {
+                continue;
+            }
+            UnitMetadata candMeta = tracker != null ? tracker.getById(cand.unitId) : null;
+            if (postT0Expected
+                    && session.hasRunningOffset
+                    && !cand.building
+                    && candMeta != null
+                    && idDist > 30L
+                    && (tick - candMeta.firstSeenTick) > 300) {
+                continue;
+            }
+            long score = idDist * 20L;
+            if (!coSelectedTypes.isEmpty() && coSelectedTypes.contains(cand.unitType)) {
+                score -= 5000L;
+            }
+            if (candMeta != null && profile != null && profile.firstCommandTick < Integer.MAX_VALUE) {
+                long ageDiff = Math.abs((long) profile.firstCommandTick - (long) candMeta.firstSeenTick);
+                score += Math.min(2000L, ageDiff / 4L);
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+        }
+
+        if (best == null) {
+            return null;
+        }
+        Long bestKey = Long.valueOf(best.unitId);
+        activeStickyMap.put(origKey, bestKey);
+        activeClaimedTargets.add(bestKey);
+        if (postT0Expected && !enemyTargetMode) {
+            session.runningIdOffset = best.unitId - origUid;
+            session.hasRunningOffset = true;
+        }
+        String tag = tracker != null ? tracker.getTagForId(best.unitId) : null;
+        return new UnitTracker.RemapMatch(best.unitId, tag, "inferred_replay_remap", (double) Math.abs(best.unitId - origUid));
+    }
+
+    private static boolean supportsAllProfileActions(
+            String unitType, Set<String> actionIds, LintSessionState session) {
+        if (actionIds == null || actionIds.isEmpty() || session == null) {
+            return true;
+        }
+        Set<String> supported = session.supportedActionsByUnitType.get(unitType);
+        if (supported == null || supported.isEmpty()) {
+            return true;
+        }
+        for (String aid : actionIds) {
+            if (!supported.contains(aid)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static long applyActorProposal(
@@ -900,20 +1463,60 @@ public final class MovieLinter {
             List<UnitTracker.LiveUnitInfo> liveUnits,
             Map<Long, UnitTracker.LiveUnitInfo> liveById,
             Set<Long> seenUnitIds,
-            List<LintIssue> outIssues) {
+            List<LintIssue> outIssues,
+            LintSessionState session) {
         if (cmd.waypoint == null || cmd.waypoint.targetUnitId < 0L) {
             return cmd.waypoint;
         }
         long tid = cmd.waypoint.targetUnitId;
+        Long tidObj = Long.valueOf(tid);
         UnitMetadata expected = movie != null ? movie.getUnitMetadata(tid) : null;
-        UnitTracker.LiveUnitInfo actual = liveById.get(Long.valueOf(tid));
+        UnitTracker.LiveUnitInfo actual = liveById.get(tidObj);
+        String wpType = cmd.waypoint.type;
+        boolean enemyTargetMode = "attack".equals(wpType);
+        boolean sameTeamTargetMode = "repair".equals(wpType) || "loadInto".equals(wpType)
+                || "loadUp".equals(wpType) || "follow".equals(wpType) || "guard".equals(wpType);
+
+        Map<Long, Long> targetStickyMap = (session != null && enemyTargetMode)
+                ? session.enemyStickyIdMap
+                : (session != null ? session.stickyIdMap : null);
+        if (expected == null && targetStickyMap != null && targetStickyMap.containsKey(tidObj)) {
+            Long mapped = targetStickyMap.get(tidObj);
+            UnitTracker.LiveUnitInfo mappedLive = mapped != null ? liveById.get(mapped) : null;
+            if (mappedLive != null && mapped.longValue() != tid) {
+                String tag = tracker != null ? tracker.getTagForId(mapped.longValue()) : null;
+                outIssues.add(new LintIssue(
+                        tick, cmd.seq, "error", "SHIFTED_TARGET", "wp.targetUnit", tid,
+                        null, mappedLive.unitType, actual != null ? actual.unitType : null,
+                        mapped.longValue(), tag, "sticky_remap",
+                        "Waypoint '" + wpType + "' target #" + tid + " followed sticky remap -> #" + mapped + "."));
+                return cmd.waypoint.withTargetUnitId(mapped.longValue());
+            }
+            if (mapped != null && mapped.longValue() != tid
+                    && seenUnitIds != null && seenUnitIds.contains(mapped)) {
+                String tag = tracker != null ? tracker.getTagForId(mapped.longValue()) : null;
+                outIssues.add(new LintIssue(
+                        tick, cmd.seq, "error", "DEAD_TARGET", "wp.targetUnit", tid,
+                        null, null, null,
+                        mapped.longValue(), tag, "sticky_remap_dead",
+                        "Waypoint '" + wpType + "' remapped target #" + tid + " (-> #" + mapped
+                                + (tag != null ? (" " + tag) : "") + ") died before T" + tick + "."));
+                return cmd.waypoint.withTargetUnitId(mapped.longValue());
+            }
+        }
+
         if (actual == null) {
-            String category = (seenUnitIds != null && seenUnitIds.contains(Long.valueOf(tid)))
-                    ? "DEAD_TARGET"
-                    : "MISSING_TARGET";
-            UnitTracker.RemapMatch match = (tracker != null && expected != null)
-                    ? tracker.findBestMatchDetailed(expected, liveUnits, false, null)
-                    : null;
+            boolean diedDirectly = seenUnitIds != null && seenUnitIds.contains(tidObj);
+            String category = diedDirectly ? "DEAD_TARGET" : "MISSING_TARGET";
+            UnitTracker.RemapMatch match = null;
+            if (tracker != null && expected != null) {
+                match = tracker.findBestMatchDetailed(expected, liveUnits, false, null);
+            } else if (expected == null && session != null && !diedDirectly
+                    && (sameTeamTargetMode || enemyTargetMode)) {
+                match = findBestUntaggedMatch(
+                        tick, tid, null, cmd.teamId, false, enemyTargetMode,
+                        tracker, liveUnits, liveById, seenUnitIds, null, session);
+            }
             long proposedId = match != null ? match.unitId : -1L;
             outIssues.add(new LintIssue(
                     tick, cmd.seq, "error", category, "wp.targetUnit", tid,
@@ -923,7 +1526,7 @@ public final class MovieLinter {
                     proposedId,
                     match != null ? match.tag : null,
                     match != null ? match.reason : null,
-                    "Waypoint '" + cmd.waypoint.type + "' target unit #" + tid
+                    "Waypoint '" + wpType + "' target unit #" + tid
                             + ("DEAD_TARGET".equals(category) ? " died before T" : " not found live at T")
                             + tick + "."));
             return (proposedId >= 0L && proposedId != tid) ? cmd.waypoint.withTargetUnitId(proposedId) : cmd.waypoint;
@@ -939,9 +1542,26 @@ public final class MovieLinter {
                     proposedId,
                     match != null ? match.tag : null,
                     match != null ? match.reason : null,
-                    "Waypoint '" + cmd.waypoint.type + "' target #" + tid + " shifted: expected "
+                    "Waypoint '" + wpType + "' target #" + tid + " shifted: expected "
                             + expected.tag + " (" + expected.unitType + ", team=" + expected.teamId
                             + ") but live unit is (" + actual.unitType + ", team=" + actual.teamId + ")."));
+            return (proposedId >= 0L && proposedId != tid) ? cmd.waypoint.withTargetUnitId(proposedId) : cmd.waypoint;
+        }
+        if (expected == null && session != null
+                && ((sameTeamTargetMode && actual.teamId != cmd.teamId)
+                        || (enemyTargetMode && (actual.teamId < 0 || actual.teamId == cmd.teamId)))) {
+            UnitTracker.RemapMatch match = findBestUntaggedMatch(
+                    tick, tid, null, cmd.teamId, false, enemyTargetMode,
+                    tracker, liveUnits, liveById, seenUnitIds, null, session);
+            long proposedId = match != null ? match.unitId : -1L;
+            outIssues.add(new LintIssue(
+                    tick, cmd.seq, "error", "SHIFTED_TARGET", "wp.targetUnit", tid,
+                    null, null, actual.unitType,
+                    proposedId,
+                    match != null ? match.tag : null,
+                    match != null ? match.reason : null,
+                    "Waypoint '" + wpType + "' target #" + tid + " collided with team "
+                            + actual.teamId + " (" + actual.unitType + ") at T" + tick + "."));
             return (proposedId >= 0L && proposedId != tid) ? cmd.waypoint.withTargetUnitId(proposedId) : cmd.waypoint;
         }
         return cmd.waypoint;
@@ -997,6 +1617,18 @@ public final class MovieLinter {
             return (proposedId >= 0L && proposedId != atid) ? proposedId : atid;
         }
         return atid;
+    }
+
+    private static UnitMetadata lookupExpectedActorMetadata(
+            TasMovie movie, long unitId, String tagHint, int commandTeamId) {
+        UnitMetadata meta = lookupExpectedMetadata(movie, unitId, tagHint);
+        if (meta != null
+                && (tagHint == null || tagHint.isEmpty())
+                && meta.teamId >= 0
+                && meta.teamId != commandTeamId) {
+            return null;
+        }
+        return meta;
     }
 
     private static UnitMetadata lookupExpectedMetadata(TasMovie movie, long unitId, String tagHint) {
@@ -1092,6 +1724,7 @@ public final class MovieLinter {
             clock.pauseAtExactBoundary();
         }
         if (mm != null) {
+            mm.clearLintTickOverrides();
             mm.setPauseAtMovieEnd(prevPauseAtMovieEnd);
             if (restoredMovieModePending) {
                 mm.setModeForSeek(prevMovieMode);
@@ -1118,6 +1751,7 @@ public final class MovieLinter {
                 endTick,
                 commandsChecked,
                 remappedCommandCount,
+                tagsBackfilledCount,
                 elapsedMs,
                 activeIssues,
                 activeCheckpoints,

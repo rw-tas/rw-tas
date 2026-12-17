@@ -1,15 +1,19 @@
 package rwtas.bridge;
 
 import rwtas.core.TasLogger;
+import rwtas.core.UnitTrailBuffer;
 import rwtas.movie.MovieHeader;
+import rwtas.movie.TasCommand;
 import rwtas.movie.UnitTracker;
 
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Package-internal read-only Memory Watch telemetry bridge for live units and teams.
@@ -18,6 +22,113 @@ import java.util.Map;
 final class TelemetryBridge {
 
     private TelemetryBridge() {
+    }
+
+    private static final class FogContext {
+        final Object playerTeam;
+        final int playerTeamId;
+        final int playerAlliance;
+        final boolean fogEnabled;
+        final byte[][] fogGrid;
+        final float tileWidth;
+        final float invTileW;
+        final float invTileH;
+        final int tilesX;
+        final int tilesY;
+
+        FogContext(
+                Object playerTeam,
+                int playerTeamId,
+                int playerAlliance,
+                boolean fogEnabled,
+                byte[][] fogGrid,
+                float tileWidth,
+                float invTileW,
+                float invTileH,
+                int tilesX,
+                int tilesY) {
+            this.playerTeam = playerTeam;
+            this.playerTeamId = playerTeamId;
+            this.playerAlliance = playerAlliance;
+            this.fogEnabled = fogEnabled;
+            this.fogGrid = fogGrid;
+            this.tileWidth = tileWidth;
+            this.invTileW = invTileW;
+            this.invTileH = invTileH;
+            this.tilesX = tilesX;
+            this.tilesY = tilesY;
+        }
+    }
+
+    private static FogContext captureFogContext(Object engine) throws Throwable {
+        Object playerTeam = RwHandles.playerTeamField.get(engine);
+        int playerTeamId = playerTeam != null ? RwHandles.teamIdField.getInt(playerTeam) : 0;
+        int playerAlliance = playerTeam != null ? RwHandles.teamAllianceGroupField.getInt(playerTeam) : playerTeamId;
+        Object fogObj = playerTeam != null ? RwHandles.teamFogGridField.get(playerTeam) : null;
+        byte[][] fogGrid = (fogObj instanceof byte[][]) ? (byte[][]) fogObj : null;
+
+        boolean fogEnabled = false;
+        float tileW = 20.0f;
+        float invTileW = 1.0f / 20.0f;
+        float invTileH = 1.0f / 20.0f;
+        int tilesX = 0;
+        int tilesY = 0;
+        Object gameMap = RwHandles.gameMapField.get(engine);
+        if (gameMap != null) {
+            fogEnabled = RwHandles.mapFogEnabledField.getBoolean(gameMap);
+            int tw = RwHandles.mapTileWidthField.getInt(gameMap);
+            int th = RwHandles.mapTileHeightField.getInt(gameMap);
+            tileW = tw > 0 ? (float) tw : 20.0f;
+            float rVal = RwHandles.mapInvTileWidthField.getFloat(gameMap);
+            float sVal = RwHandles.mapInvTileHeightField.getFloat(gameMap);
+            invTileW = rVal > 0.0f ? rVal : (1.0f / tileW);
+            invTileH = sVal > 0.0f ? sVal : (1.0f / (th > 0 ? (float) th : 20.0f));
+            tilesX = Math.max(0, RwHandles.mapWidthTilesField.getInt(gameMap));
+            tilesY = Math.max(0, RwHandles.mapHeightTilesField.getInt(gameMap));
+        }
+        return new FogContext(
+                playerTeam, playerTeamId, playerAlliance, fogEnabled, fogGrid, tileW, invTileW, invTileH, tilesX, tilesY);
+    }
+
+    /**
+     * Strictly read-only fog-of-war visibility check mirroring RW's {@code Unit.d(Team)}
+     * without mutating {@code GameMap}'s scratch tile fields.
+     */
+    static boolean isUnitFogVisibleReadOnly(
+            Object unit,
+            Object unitTeam,
+            float worldX,
+            float worldY,
+            FogContext fog) throws Throwable {
+        Object transportParent = RwHandles.unitTransportParentField.get(unit);
+        Object attachedParent = RwHandles.unitAttachedParentField.get(unit);
+        if (transportParent != null || attachedParent != null) {
+            return false;
+        }
+        if (fog == null || !fog.fogEnabled || fog.fogGrid == null) {
+            return true;
+        }
+        if (unitTeam != null && unitTeam == fog.playerTeam) {
+            return true;
+        }
+        int tx = (int) (worldX * fog.invTileW);
+        int ty = (int) (worldY * fog.invTileH);
+        if (tx >= 0 && tx < fog.tilesX && ty >= 0 && ty < fog.tilesY
+                && tx < fog.fogGrid.length && fog.fogGrid[tx] != null && ty < fog.fogGrid[tx].length) {
+            return fog.fogGrid[tx][ty] < 5;
+        }
+        return true;
+    }
+
+    private static boolean isEnemyTeam(Object unitTeam, int teamId, FogContext fog) throws Throwable {
+        if (unitTeam == null || teamId < 0 || fog == null) {
+            return false;
+        }
+        if (unitTeam == fog.playerTeam || teamId == fog.playerTeamId) {
+            return false;
+        }
+        int unitAlliance = RwHandles.teamAllianceGroupField.getInt(unitTeam);
+        return unitAlliance != fog.playerAlliance;
     }
 
     static List<Map<String, Object>> captureUnitTelemetry(
@@ -37,6 +148,7 @@ final class TelemetryBridge {
             if (!(liveObj instanceof Iterable)) {
                 return result;
             }
+            FogContext fog = captureFogContext(engine);
             for (Object u : (Iterable<?>) liveObj) {
                 if (u == null || !RwHandles.unitClass.isInstance(u)) {
                     continue;
@@ -57,7 +169,7 @@ final class TelemetryBridge {
                 if (teamFilter != null && teamFilter.intValue() != teamId) {
                     continue;
                 }
-                result.add(buildUnitTelemetryRow(u, teamId, selected, isTree, tracker));
+                result.add(buildUnitTelemetryRow(u, team, teamId, selected, isTree, tracker, fog));
                 if (result.size() >= cap) {
                     break;
                 }
@@ -69,11 +181,20 @@ final class TelemetryBridge {
     }
 
     private static Map<String, Object> buildUnitTelemetryRow(
-            Object u, int teamId, boolean selected, boolean isTree, UnitTracker tracker) throws Throwable {
+            Object u,
+            Object team,
+            int teamId,
+            boolean selected,
+            boolean isTree,
+            UnitTracker tracker,
+            FogContext fog) throws Throwable {
         long id = RwHandles.gameObjectIdField.getLong(u);
         Object uType = RwHandles.unitGetTypeMethod.invoke(u);
         String typeName = uType != null ? String.valueOf(RwHandles.unitTypeIdMethod.invoke(uType)) : "unknown";
         String tag = tracker != null ? tracker.getTagForId(id) : null;
+
+        float x = RwHandles.gameObjectXField.getFloat(u);
+        float y = RwHandles.gameObjectYField.getFloat(u);
 
         float cooldown = 0.0f;
         float warmup = 0.0f;
@@ -86,20 +207,34 @@ final class TelemetryBridge {
             }
         }
 
+        boolean canAttack = Boolean.TRUE.equals(RwHandles.unitCanAttackMethod.invoke(u));
+        float attackRange = 0.0f;
+        float sightRange = 0.0f;
         float targetScanTimer = 0.0f;
         float stuckTimer = 0.0f;
         if (RwHandles.orderableUnitClass.isInstance(u)) {
             targetScanTimer = RwHandles.unitTargetScanTimerField.getFloat(u);
             stuckTimer = RwHandles.unitStuckTimerField.getFloat(u);
+            if (canAttack) {
+                float rawRange = ((Float) RwHandles.orderableAttackRangeMethod.invoke(u)).floatValue();
+                attackRange = rawRange > 0.0f ? rawRange : 0.0f;
+            }
+            int sightTiles = ((Integer) RwHandles.orderableSightTilesMethod.invoke(u)).intValue();
+            if (sightTiles > 0) {
+                sightRange = sightTiles * (fog != null ? fog.tileWidth : 20.0f);
+            }
         }
+
+        boolean fogVisible = isUnitFogVisibleReadOnly(u, team, x, y, fog);
+        boolean enemy = isEnemyTeam(team, teamId, fog);
 
         Map<String, Object> row = new LinkedHashMap<String, Object>();
         row.put("id", Long.valueOf(id));
         row.put("tag", tag != null ? tag : "");
         row.put("type", typeName);
         row.put("team", Integer.valueOf(teamId));
-        row.put("x", Float.valueOf(RwHandles.gameObjectXField.getFloat(u)));
-        row.put("y", Float.valueOf(RwHandles.gameObjectYField.getFloat(u)));
+        row.put("x", Float.valueOf(x));
+        row.put("y", Float.valueOf(y));
         row.put("hp", Float.valueOf(RwHandles.unitHpField.getFloat(u)));
         row.put("maxHp", Float.valueOf(RwHandles.unitMaxHpField.getFloat(u)));
         row.put("shield", Float.valueOf(RwHandles.unitShieldField.getFloat(u)));
@@ -109,11 +244,145 @@ final class TelemetryBridge {
         row.put("selected", Boolean.valueOf(selected));
         row.put("isBuilding", Boolean.valueOf(Boolean.TRUE.equals(RwHandles.unitIsBuildingMethod.invoke(u))));
         row.put("isTree", Boolean.valueOf(isTree));
+        row.put("canAttack", Boolean.valueOf(canAttack));
+        row.put("attackRange", Float.valueOf(attackRange));
+        row.put("sightRange", Float.valueOf(sightRange));
+        row.put("fogVisible", Boolean.valueOf(fogVisible));
+        row.put("isEnemy", Boolean.valueOf(enemy));
         row.put("cooldown", Float.valueOf(cooldown));
         row.put("warmup", Float.valueOf(warmup));
         row.put("targetScanTimer", Float.valueOf(targetScanTimer));
         row.put("stuckTimer", Float.valueOf(stuckTimer));
         return row;
+    }
+
+    /**
+     * Captures lightweight read-only ring metadata for live non-tree units for 60 FPS Slick2D HUD
+     * range/sight ring rendering (strictly respecting Fog of War and transport containment).
+     */
+    static List<EngineBridge.TacticalUnitRing> captureTacticalRingUnits(Object engine) {
+        List<EngineBridge.TacticalUnitRing> result = new ArrayList<EngineBridge.TacticalUnitRing>();
+        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+            return result;
+        }
+        try {
+            Object liveObj = RwHandles.unitLiveListField.get(null);
+            if (!(liveObj instanceof Iterable)) {
+                return result;
+            }
+            FogContext fog = captureFogContext(engine);
+            for (Object u : (Iterable<?>) liveObj) {
+                if (u == null
+                        || !RwHandles.orderableUnitClass.isInstance(u)
+                        || RwHandles.unitIsDeadField.getBoolean(u)
+                        || RwHandles.treeClass.isInstance(u)) {
+                    continue;
+                }
+                Object team = RwHandles.unitTeamField.get(u);
+                int teamId = team != null ? RwHandles.teamIdField.getInt(team) : -1;
+                float x = RwHandles.gameObjectXField.getFloat(u);
+                float y = RwHandles.gameObjectYField.getFloat(u);
+                boolean fogVisible = isUnitFogVisibleReadOnly(u, team, x, y, fog);
+                boolean enemy = isEnemyTeam(team, teamId, fog);
+                boolean selected = RwHandles.unitSelectedField.getBoolean(u);
+                boolean canAttack = Boolean.TRUE.equals(RwHandles.unitCanAttackMethod.invoke(u));
+                float attackRange = 0.0f;
+                if (canAttack) {
+                    float raw = ((Float) RwHandles.orderableAttackRangeMethod.invoke(u)).floatValue();
+                    if (raw > 0.0f) {
+                        attackRange = raw;
+                    }
+                }
+                int sightTiles = ((Integer) RwHandles.orderableSightTilesMethod.invoke(u)).intValue();
+                float sightRange = sightTiles > 0 ? (sightTiles * fog.tileWidth) : 0.0f;
+                if (attackRange <= 0.0f && sightRange <= 0.0f) {
+                    continue;
+                }
+                result.add(new EngineBridge.TacticalUnitRing(
+                        RwHandles.gameObjectIdField.getLong(u),
+                        teamId,
+                        teamId == fog.playerTeamId,
+                        enemy,
+                        teamId < 0,
+                        selected,
+                        canAttack,
+                        attackRange,
+                        sightRange,
+                        x,
+                        y,
+                        fogVisible));
+            }
+        } catch (Throwable t) {
+            TasLogger.error("captureTacticalRingUnits failed", t);
+        }
+        return result;
+    }
+
+    /** Captures lightweight live unit samples (excluding trees) for {@link UnitTrailBuffer}. */
+    static List<UnitTrailBuffer.UnitSample> captureUnitTrailSamples(Object engine) {
+        List<UnitTrailBuffer.UnitSample> result = new ArrayList<UnitTrailBuffer.UnitSample>();
+        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+            return result;
+        }
+        try {
+            Object liveObj = RwHandles.unitLiveListField.get(null);
+            if (!(liveObj instanceof Iterable)) {
+                return result;
+            }
+            for (Object u : (Iterable<?>) liveObj) {
+                if (u == null
+                        || !RwHandles.unitClass.isInstance(u)
+                        || RwHandles.unitIsDeadField.getBoolean(u)
+                        || RwHandles.treeClass.isInstance(u)) {
+                    continue;
+                }
+                long id = RwHandles.gameObjectIdField.getLong(u);
+                Object team = RwHandles.unitTeamField.get(u);
+                int teamId = team != null ? RwHandles.teamIdField.getInt(team) : -1;
+                Object uType = RwHandles.unitGetTypeMethod.invoke(u);
+                String typeName = uType != null ? String.valueOf(RwHandles.unitTypeIdMethod.invoke(uType)) : "unknown";
+                result.add(new UnitTrailBuffer.UnitSample(
+                        id,
+                        teamId,
+                        typeName,
+                        RwHandles.gameObjectXField.getFloat(u),
+                        RwHandles.gameObjectYField.getFloat(u),
+                        RwHandles.unitHpField.getFloat(u),
+                        RwHandles.unitMaxHpField.getFloat(u),
+                        RwHandles.unitSelectedField.getBoolean(u),
+                        Boolean.TRUE.equals(RwHandles.unitIsBuildingMethod.invoke(u))));
+            }
+        } catch (Throwable t) {
+            TasLogger.error("captureUnitTrailSamples failed", t);
+        }
+        return result;
+    }
+
+    /** Returns the set of currently selected live unit IDs (read-only). */
+    static Set<Long> getSelectedUnitIds(Object engine) {
+        Set<Long> selected = new HashSet<Long>();
+        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+            return selected;
+        }
+        try {
+            Object liveObj = RwHandles.unitLiveListField.get(null);
+            if (!(liveObj instanceof Iterable)) {
+                return selected;
+            }
+            for (Object u : (Iterable<?>) liveObj) {
+                if (u == null
+                        || !RwHandles.unitClass.isInstance(u)
+                        || RwHandles.unitIsDeadField.getBoolean(u)) {
+                    continue;
+                }
+                if (RwHandles.unitSelectedField.getBoolean(u)) {
+                    selected.add(Long.valueOf(RwHandles.gameObjectIdField.getLong(u)));
+                }
+            }
+        } catch (Throwable t) {
+            TasLogger.error("getSelectedUnitIds failed", t);
+        }
+        return selected;
     }
 
     static List<Map<String, Object>> captureTeamTelemetry(Object engine) {
@@ -319,5 +588,58 @@ final class TelemetryBridge {
         out.put("gridW", Integer.valueOf(gridW));
         out.put("gridH", Integer.valueOf(gridH));
         out.put("terrain", sb.toString());
+    }
+
+    /**
+     * Populates {@code cache} with the read-only set of normalized special action IDs supported
+     * by each newly observed live unit type (e.g. {@code landFactory -> [u_hoverTank, u_scout, ...]}).
+     * Never mutates engine state.
+     */
+    static void captureSupportedActionsByUnitType(Object engine, Map<String, Set<String>> cache) {
+        if (!RwHandles.initialized || engine == null || cache == null
+                || !EngineBridge.isInTasEligibleMatch(engine)) {
+            return;
+        }
+        try {
+            Object unitList = RwHandles.unitLiveListField.get(null);
+            if (!(unitList instanceof List)) {
+                return;
+            }
+            List<?> units = (List<?>) unitList;
+            for (int i = 0; i < units.size(); i++) {
+                Object u = units.get(i);
+                if (u == null || RwHandles.unitIsDeadField.getBoolean(u)) {
+                    continue;
+                }
+                Object uTypeObj = RwHandles.unitGetTypeMethod.invoke(u);
+                String typeId = uTypeObj != null
+                        ? String.valueOf(RwHandles.unitTypeIdMethod.invoke(uTypeObj))
+                        : null;
+                if (typeId == null || typeId.isEmpty() || cache.containsKey(typeId)) {
+                    continue;
+                }
+                Set<String> supported = new HashSet<String>();
+                Object actionsObj = RwHandles.unitGetActionsMethod.invoke(u);
+                if (actionsObj instanceof List) {
+                    List<?> actions = (List<?>) actionsObj;
+                    for (int a = 0; a < actions.size(); a++) {
+                        Object act = actions.get(a);
+                        if (act == null) {
+                            continue;
+                        }
+                        Object aidObj = RwHandles.actionGetIdMethod.invoke(act);
+                        if (aidObj != null) {
+                            Object raw = RwHandles.actionIdValueMethod.invoke(aidObj);
+                            String norm = TasCommand.normalizeActionId(raw != null ? raw.toString() : null);
+                            if (norm != null) {
+                                supported.add(norm);
+                            }
+                        }
+                    }
+                }
+                cache.put(typeId, supported);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 }

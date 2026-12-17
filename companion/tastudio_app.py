@@ -35,7 +35,13 @@ from .rwtas_client import RwTasClient
 from .rwtas_format import RwtasMovie, checkpoints_dict_to_list, checkpoints_list_to_dict
 from .script_ide import TasScriptIdeFrame
 from .ui.branches_mixin import BranchesMixin
-from .ui.dialogs import BranchDiffDialog, CommandEditorDialog, LaunchSettingsDialog, PreferencesDialog
+from .ui.dialogs import (
+    BranchDiffDialog,
+    CommandEditorDialog,
+    ImportReplayDialog,
+    LaunchSettingsDialog,
+    PreferencesDialog,
+)
 from .ui.lint_mixin import LintMixin
 from .ui.minimap_mixin import MinimapMixin
 from .ui.optimizer_mixin import OptimizerMixin
@@ -57,11 +63,13 @@ __all__ = [
     "BranchDiffDialog",
     "CommandEditorDialog",
     "DEFAULT_EXAMPLE_SCRIPT",
+    "ImportReplayDialog",
     "LaunchSettingsDialog",
     "PreferencesDialog",
     "SPEED_CHOICES",
     "TaStudioApp",
     "WAYPOINT_TYPES",
+    "classify_toast_style",
     "is_valid_float_input",
     "is_valid_int_input",
     "is_valid_ufloat_input",
@@ -86,6 +94,69 @@ def _resolve_tcl_tk_dir(env_var: str, prefix: str, marker_file: str) -> None:
             if cand.is_dir() and (cand / marker_file).is_file():
                 os.environ[env_var] = str(cand)
                 return
+
+
+def classify_toast_style(message: str) -> dict[str, str]:
+    """Returns high-contrast Nord-themed banner colors & badge text for a toast message."""
+    low = (message or "").lower()
+    warn_tokens = (
+        "error",
+        "failed",
+        "mismatch",
+        "warning",
+        "refused",
+        "cancelled",
+        "desync",
+        "cannot",
+        "blocked",
+        "disconnected",
+    )
+    ok_tokens = (
+        "imported",
+        "saved",
+        "applied",
+        "exported",
+        "loaded",
+        "done",
+        "pass",
+        "victory",
+        "captured",
+        "synced",
+        "cleared",
+        "ready",
+    )
+    if any(tok in low for tok in warn_tokens):
+        return {
+            "kind": "warn",
+            "badge": "WARN",
+            "bg": "#3d1f26",
+            "border": "#bf616a",
+            "accent": "#e06c75",
+            "badge_bg": "#bf616a",
+            "badge_fg": "#141820",
+            "fg": "#ffe2e6",
+        }
+    if any(tok in low for tok in ok_tokens):
+        return {
+            "kind": "ok",
+            "badge": "OK",
+            "bg": "#1d3328",
+            "border": "#5d8a68",
+            "accent": "#a3be8c",
+            "badge_bg": "#a3be8c",
+            "badge_fg": "#141820",
+            "fg": "#e8f7df",
+        }
+    return {
+        "kind": "info",
+        "badge": "INFO",
+        "bg": "#2e2a1d",
+        "border": "#9a8244",
+        "accent": "#ebcb8b",
+        "badge_bg": "#ebcb8b",
+        "badge_fg": "#141820",
+        "fg": "#fff4d1",
+    }
 
 
 def _ensure_tcl_tk_env() -> None:
@@ -160,6 +231,8 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         )
         self.var_alert_banner = tk.StringVar(self.root, value="")
         self._alert_banner_visible: bool = False
+        self._toast_banner_visible: bool = False
+        self._banner_host_visible: bool = False
         self.launcher_config: LauncherConfig = load_launcher_config(auto_detect=True)
         self._launch_proc: subprocess.Popen[bytes] | None = None
         self._launch_poll_cancel = threading.Event()
@@ -234,6 +307,8 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             "movie": self._apply_movie,
             "memory": self._handle_ui_memory,
             "map_data": self._handle_ui_map_data,
+            "trails_data": self._handle_ui_trails_data,
+            "replay_imported": self._handle_ui_replay_imported,
             "rpc_ok": self._handle_ui_rpc_ok,
             "rpc_err": self._handle_ui_rpc_err,
             "branch_saved": self._handle_ui_branch_saved,
@@ -251,6 +326,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         }
 
         self._build_layout()
+        self.var_toast.trace_add("write", self._on_toast_var_changed)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.root.after(50, self._poll_ui_queue)
@@ -327,25 +403,86 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             command=self._on_hud_overlay_toggled,
         ).pack(side="right", padx=(2, 6))
 
-        # 2. Live Telemetry Strip & Safety/Compatibility Alert Banner
+        # 2. Live Telemetry Strip, Safety/Compatibility Alert Banner & Full-Width Wrapping Toast Bar
         self.strip_frame = ttk.Frame(self.root, padding=(10, 2))
         self.strip_frame.pack(fill="x")
-        ttk.Label(
-            self.strip_frame, textvariable=self.var_telemetry_line, font=("Consolas", 10, "bold"), foreground="#a3be8c"
-        ).pack(side="left")
-        ttk.Label(self.strip_frame, textvariable=self.var_toast, font=("Consolas", 9), foreground="#ebcb8b").pack(
-            side="right"
+        self.lbl_telemetry = ttk.Label(
+            self.strip_frame,
+            textvariable=self.var_telemetry_line,
+            font=("Consolas", 10, "bold"),
+            foreground="#a3be8c",
+            anchor="w",
+            justify="left",
+            wraplength=1200,
         )
+        self.lbl_telemetry.pack(side="left", fill="x", expand=True)
+
+        self.banner_host = ttk.Frame(self.root)
+
         self.lbl_alert_banner = tk.Label(
-            self.root,
+            self.banner_host,
             textvariable=self.var_alert_banner,
             bg="#5c1b1b",
             fg="#eceff4",
             font=("Segoe UI", 9, "bold"),
             anchor="w",
+            justify="left",
+            wraplength=1200,
             padx=10,
             pady=4,
         )
+
+        init_style = classify_toast_style("")
+        self.toast_frame = tk.Frame(
+            self.banner_host,
+            bg=init_style["bg"],
+            highlightthickness=1,
+            highlightbackground=init_style["border"],
+            highlightcolor=init_style["border"],
+        )
+        self.toast_accent = tk.Frame(self.toast_frame, bg=init_style["accent"], width=5)
+        self.toast_accent.pack(side="left", fill="y")
+        self.lbl_toast_badge = tk.Label(
+            self.toast_frame,
+            text=init_style["badge"],
+            bg=init_style["badge_bg"],
+            fg=init_style["badge_fg"],
+            font=("Segoe UI", 8, "bold"),
+            padx=6,
+            pady=1,
+        )
+        self.lbl_toast_badge.pack(side="left", padx=(8, 8), pady=5)
+        self.lbl_toast = tk.Label(
+            self.toast_frame,
+            textvariable=self.var_toast,
+            bg=init_style["bg"],
+            fg=init_style["fg"],
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=1120,
+            pady=4,
+        )
+        self.lbl_toast.pack(side="left", fill="x", expand=True)
+        self.btn_toast_dismiss = tk.Button(
+            self.toast_frame,
+            text="×",
+            command=self._dismiss_toast,
+            bg=init_style["bg"],
+            fg=init_style["fg"],
+            activebackground=init_style["border"],
+            activeforeground="#eceff4",
+            font=("Segoe UI", 10, "bold"),
+            bd=0,
+            relief="flat",
+            highlightthickness=0,
+            padx=8,
+            cursor="hand2",
+        )
+        self.btn_toast_dismiss.pack(side="right", fill="y")
+
+        self.strip_frame.bind("<Configure>", self._update_banner_wraplengths)
+        self.banner_host.bind("<Configure>", self._update_banner_wraplengths)
 
         # 3. Greenzone Visual Scrubber & Manual Savestates Panel
         gz_frame = ttk.LabelFrame(self.root, text="Greenzone Scrubber & Savestate Slots", padding=(8, 4))
@@ -608,6 +745,13 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.user_prefs.mem_hide_trees = bool(self.var_mem_hide_trees.get())
         if hasattr(self, "var_mm_hide_trees"):
             self.user_prefs.minimap_hide_trees = bool(self.var_mm_hide_trees.get())
+        if hasattr(self, "var_mm_attack_rings"):
+            self.user_prefs.minimap_attack_rings = bool(self.var_mm_attack_rings.get())
+            self.user_prefs.minimap_sight_rings = bool(self.var_mm_sight_rings.get())
+            self.user_prefs.minimap_ring_scope = self._minimap_ring_scope_key()
+            self.user_prefs.minimap_show_trails = bool(self.var_mm_show_trails.get())
+            self.user_prefs.minimap_show_hotspots = bool(self.var_mm_show_hotspots.get())
+            self.user_prefs.minimap_trail_scope = self._minimap_trail_scope_key()
         self.user_prefs.hud_waypoint_overlay = bool(self.var_hud_overlay.get())
 
     def _export_diagnostic_bundle(self, parent: tk.Misc | None = None) -> None:
@@ -702,6 +846,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
                 {
                     "waypointOverlay": enabled,
                     "lookaheadTicks": int(self.user_prefs.hud_overlay_lookahead_ticks),
+                    "attackRangeRings": bool(self.user_prefs.hud_attack_range_rings),
+                    "sightRangeRings": bool(self.user_prefs.hud_sight_range_rings),
+                    "ringScope": str(self.user_prefs.hud_ring_scope),
                 },
             )
 
@@ -716,6 +863,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
                 cli.set_overlay_config(
                     waypoint_overlay=prefs.hud_waypoint_overlay,
                     lookahead_ticks=prefs.hud_overlay_lookahead_ticks,
+                    attack_range_rings=prefs.hud_attack_range_rings,
+                    sight_range_rings=prefs.hud_sight_range_rings,
+                    ring_scope=prefs.hud_ring_scope,
                 )
                 if push_hotkeys:
                     cli.set_hotkeys(
@@ -979,6 +1129,72 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.var_toast.set(message)
         self._local_toast_until = time.monotonic() + max(0.0, hold_seconds)
 
+    def _dismiss_toast(self) -> None:
+        self._local_toast_until = 0.0
+        self.var_toast.set("")
+
+    def _sync_banner_host_visibility(self) -> None:
+        try:
+            want = self._alert_banner_visible or self._toast_banner_visible
+            if want and not self._banner_host_visible:
+                self.banner_host.pack(fill="x", after=self.strip_frame)
+                self._banner_host_visible = True
+            elif not want and self._banner_host_visible:
+                self.banner_host.pack_forget()
+                self._banner_host_visible = False
+        except tk.TclError:
+            pass
+
+    def _update_banner_wraplengths(self, _event: Any = None) -> None:
+        try:
+            ev_w = int(getattr(_event, "width", 0) or 0) if _event is not None else 0
+            root_w = int(self.root.winfo_width() or 0)
+            avail = ev_w if ev_w > 1 else (root_w if root_w > 1 else 1280)
+            self.lbl_telemetry.configure(wraplength=max(260, avail - 24))
+            self.lbl_alert_banner.configure(wraplength=max(260, avail - 36))
+            self.lbl_toast.configure(wraplength=max(220, avail - 120))
+        except tk.TclError:
+            pass
+
+    def _on_toast_var_changed(self, *_args: Any) -> None:
+        if self._closing:
+            return
+        try:
+            msg = self.var_toast.get().strip()
+        except tk.TclError:
+            return
+        if not msg:
+            if self._toast_banner_visible:
+                try:
+                    self.toast_frame.pack_forget()
+                except tk.TclError:
+                    pass
+                self._toast_banner_visible = False
+            self._sync_banner_host_visibility()
+            return
+        st = classify_toast_style(msg)
+        try:
+            self.toast_frame.configure(
+                bg=st["bg"],
+                highlightbackground=st["border"],
+                highlightcolor=st["border"],
+            )
+            self.toast_accent.configure(bg=st["accent"])
+            self.lbl_toast_badge.configure(text=st["badge"], bg=st["badge_bg"], fg=st["badge_fg"])
+            self.lbl_toast.configure(bg=st["bg"], fg=st["fg"])
+            self.btn_toast_dismiss.configure(
+                bg=st["bg"],
+                fg=st["fg"],
+                activebackground=st["border"],
+            )
+            self._update_banner_wraplengths()
+            if not self._toast_banner_visible:
+                self.toast_frame.pack(fill="x", padx=8, pady=(2, 3))
+                self._toast_banner_visible = True
+            self._sync_banner_host_visibility()
+        except tk.TclError:
+            pass
+
     def _poll_ui_queue(self) -> None:
         if self._closing:
             return
@@ -1161,6 +1377,57 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._refresh_movie_async()
         self._fetch_lint_report_async()
 
+    def _handle_ui_replay_imported(self, payload: Any) -> None:
+        res, pre_cmds, pre_hdr, pre_cps = payload
+        if not isinstance(res, dict):
+            return
+        if pre_cmds or pre_hdr:
+            self.undo_stack.push(
+                "Import .replay",
+                pre_cmds,
+                before_header=pre_hdr,
+                before_checkpoints=pre_cps,
+            )
+            self._update_undo_redo_buttons()
+        mv = res.get("movie")
+        if isinstance(mv, dict):
+            self._apply_movie(mv)
+        elif res.get("loadedIntoAgent"):
+            self._refresh_movie_async()
+        saved_path = str(res.get("outputPath") or "").strip()
+        if saved_path:
+            self._record_recent_movie(saved_path)
+        imported_n = int(res.get("importedCommands", 0))
+        skipped_other = int(res.get("skippedOtherTeamCommands", 0))
+        all_teams = bool(res.get("includeAllTeams", False))
+        map_name = str(res.get("mapName") or res.get("mapPath") or "?")
+        seed = res.get("initialSeed", 0)
+        ai_diff = res.get("aiDifficulty", 0)
+        if all_teams:
+            cmd_summary = f"Imported {imported_n} cmds (all teams)"
+        elif skipped_other > 0:
+            cmd_summary = f"Imported {imported_n} player cmds ({skipped_other} AI/other-team filtered)"
+        else:
+            cmd_summary = f"Imported {imported_n} player cmds"
+        if res.get("mapMismatch"):
+            toast_msg = f"MAP MISMATCH: {cmd_summary} — load {map_name} first"
+        else:
+            rewound_note = " (rewound to T0)" if res.get("rewoundToTickZero") else ""
+            toast_msg = f"{cmd_summary} — {map_name}, seed={seed}, aiDiff={ai_diff}{rewound_note}"
+        self._set_local_toast(toast_msg, hold_seconds=6.0)
+        if res.get("lintStarted") and hasattr(self, "lint_tab"):
+            try:
+                self.notebook.select(self.lint_tab)
+            except tk.TclError:
+                pass
+        warnings = res.get("warnings") or []
+        if warnings:
+            messagebox.showwarning(
+                "Replay Import Warnings",
+                "Replay imported with warnings:\n\n- " + "\n- ".join(str(w) for w in warnings),
+                parent=self.root,
+            )
+
     def _handle_ui_undo_applied(self, payload: Any) -> None:
         action, label, res = payload
         gz_inv = int(res.get("greenzoneInvalidated", 0)) if isinstance(res, dict) else 0
@@ -1193,13 +1460,19 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
                 self.lbl_alert_banner.pack_forget()
                 self._alert_banner_visible = False
             self.var_alert_banner.set("")
+            self._sync_banner_host_visibility()
             return
 
         self.var_alert_banner.set(msg)
         self.lbl_alert_banner.configure(bg=bg)
+        self._update_banner_wraplengths()
         if not self._alert_banner_visible:
-            self.lbl_alert_banner.pack(fill="x", padx=8, pady=(2, 2), after=self.strip_frame)
+            if self._toast_banner_visible:
+                self.lbl_alert_banner.pack(fill="x", padx=8, pady=(2, 2), before=self.toast_frame)
+            else:
+                self.lbl_alert_banner.pack(fill="x", padx=8, pady=(2, 2))
             self._alert_banner_visible = True
+        self._sync_banner_host_visibility()
 
     def _apply_state(self, st: dict[str, Any]) -> None:
         self.latest_state = st
@@ -1273,11 +1546,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
 
         self._redraw_timelines()
 
-        ovly = st.get("overlay")
-        if isinstance(ovly, dict) and "waypointOverlay" in ovly:
-            remote_ovly = bool(ovly.get("waypointOverlay"))
-            if bool(self.var_hud_overlay.get()) != remote_ovly:
-                self.var_hud_overlay.set(remote_ovly)
+        self._sync_remote_overlay_state(st.get("overlay"))
 
         if in_match and map_name and map_name != self._last_branch_map:
             self._last_branch_map = map_name
@@ -1287,6 +1556,20 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             self._last_movie_cmd_count = mv_cmds
             if not self._opt_running:
                 self._refresh_movie_async()
+
+    def _sync_remote_overlay_state(self, ovly: Any) -> None:
+        if not isinstance(ovly, dict):
+            return
+        if "waypointOverlay" in ovly:
+            remote_ovly = bool(ovly.get("waypointOverlay"))
+            if bool(self.var_hud_overlay.get()) != remote_ovly:
+                self.var_hud_overlay.set(remote_ovly)
+        if "attackRangeRings" in ovly:
+            self.user_prefs.hud_attack_range_rings = bool(ovly.get("attackRangeRings"))
+        if "sightRangeRings" in ovly:
+            self.user_prefs.hud_sight_range_rings = bool(ovly.get("sightRangeRings"))
+        if "ringScope" in ovly:
+            self.user_prefs.hud_ring_scope = str(ovly.get("ringScope") or "selected")
 
     def _apply_movie(self, mv: dict[str, Any]) -> None:
         if not isinstance(mv, dict):

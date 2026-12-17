@@ -518,6 +518,30 @@ class RwTasClient:
             params["maxGridDim"] = int(max_grid_dim)
         return self.call("memory.map", params)
 
+    def get_trails(
+        self,
+        *,
+        scope: str = "all",
+        unit_ids: list[int] | None = None,
+        since_tick: int = 0,
+        max_points_per_unit: int = 200,
+        max_events: int = 300,
+        include_events: bool = True,
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "scope": str(scope),
+            "sinceTick": max(0, int(since_tick)),
+            "maxPointsPerUnit": max(1, int(max_points_per_unit)),
+            "maxEvents": max(0, int(max_events)),
+            "includeEvents": bool(include_events),
+        }
+        if unit_ids is not None:
+            params["unitIds"] = [int(uid) for uid in unit_ids]
+        if clear:
+            params["clear"] = True
+        return self.call("memory.trails", params)
+
     def get_hotkeys(self) -> dict[str, Any]:
         return self.call("hotkeys.get")
 
@@ -546,12 +570,21 @@ class RwTasClient:
         *,
         waypoint_overlay: bool | None = None,
         lookahead_ticks: int | None = None,
+        attack_range_rings: bool | None = None,
+        sight_range_rings: bool | None = None,
+        ring_scope: str | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if waypoint_overlay is not None:
             params["waypointOverlay"] = bool(waypoint_overlay)
         if lookahead_ticks is not None:
             params["lookaheadTicks"] = int(lookahead_ticks)
+        if attack_range_rings is not None:
+            params["attackRangeRings"] = bool(attack_range_rings)
+        if sight_range_rings is not None:
+            params["sightRangeRings"] = bool(sight_range_rings)
+        if ring_scope is not None:
+            params["ringScope"] = str(ring_scope)
         return self.call("overlay.setConfig", params)
 
     def capture_hash(self, include_dump: bool = False, include_sidecar: bool = False) -> dict[str, Any]:
@@ -569,6 +602,33 @@ class RwTasClient:
         if end_tick > 0:
             params["endTick"] = int(end_tick)
         return self.call("replay.exportMovie", params)
+
+    def import_replay(
+        self,
+        path: str,
+        *,
+        output_path: str | None = None,
+        player_team: int | None = None,
+        include_all_teams: bool = False,
+        include_system_commands: bool = False,
+        load_into_agent: bool = True,
+        run_lint: bool = False,
+        include_movie: bool = True,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "path": str(path),
+            "includeAllTeams": bool(include_all_teams),
+            "includeSystemCommands": bool(include_system_commands),
+            "loadIntoAgent": bool(load_into_agent),
+            "runLint": bool(run_lint),
+            "includeMovie": bool(include_movie),
+        }
+        if output_path:
+            params["outputPath"] = str(output_path)
+        if player_team is not None:
+            params["playerTeam"] = int(player_team)
+        return self.call("replay.import", params, timeout=timeout)
 
     def abort_export(self) -> dict[str, Any]:
         return self.call("replay.abortExport")

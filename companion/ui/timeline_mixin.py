@@ -16,12 +16,13 @@ from ..rwtas_format import (
     RwtasMovie,
     checkpoints_dict_to_list,
     checkpoints_list_to_dict,
+    format_command_units,
     load_rwtas_file,
     save_rwtas_file,
     summarize_command,
 )
 from ..undo_history import TimelineUndoStack, UndoEntry
-from .dialogs import CommandEditorDialog
+from .dialogs import CommandEditorDialog, ImportReplayDialog
 
 
 class TimelineMixin:
@@ -105,6 +106,7 @@ class TimelineMixin:
         ttk.Checkbutton(toolbar, text="Auto-Resync", variable=self.var_auto_resync).pack(side="left", padx=(6, 4))
         ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=6)
         ttk.Button(toolbar, text="Load .rwtas...", command=self._load_movie_dialog).pack(side="left", padx=2)
+        ttk.Button(toolbar, text="Import .replay...", command=self._import_replay_dialog).pack(side="left", padx=2)
         mb_recent = ttk.Menubutton(toolbar, text="Recent")
         self.recent_menu = tk.Menu(mb_recent, tearoff=False, bg="#141820", fg="#eceff4")
         mb_recent.configure(menu=self.recent_menu)
@@ -576,7 +578,7 @@ class TimelineMixin:
             team = int(cmd.get("team", 0))
             tags = cmd.get("unitTags") or []
             uids = cmd.get("units") or []
-            unit_str = ", ".join(tags) if tags else ", ".join(str(u) for u in uids)
+            unit_str = format_command_units(uids, tags)
             kind, target, flags = summarize_command(cmd)
             row_text = f"{tick} {unit_str} {kind} {target} {flags}".lower()
             if flt and flt not in row_text:
@@ -875,6 +877,56 @@ class TimelineMixin:
                 self._set_local_toast(f"Loaded offline: {Path(path).name}")
             except Exception as exc:
                 messagebox.showerror("Load Failed", str(exc))
+
+    def _import_replay_dialog(self) -> None:
+        cli = self.client
+        if cli is None or not cli.connected:
+            messagebox.showinfo(
+                "Agent Connection Required",
+                "Importing a binary vanilla .replay file requires a connected RW-TAS agent "
+                "(click 'Launch RW' or 'Connect' first — works from both Main Menu and in-match).\n\n"
+                "You can also convert from the command line using:\n"
+                "  scripts/import-replay.ps1 -Replay <file.replay> -Spawn",
+                parent=self.root,
+            )
+            return
+        if self.latest_state.get("multiplayerLocked"):
+            messagebox.showwarning(
+                "Multiplayer Lock Active",
+                "Replay import is disabled while in multiplayer or network lobbies.",
+                parent=self.root,
+            )
+            return
+        init_dir = self.user_prefs.last_movie_dir if hasattr(self, "user_prefs") else ""
+        dlg = ImportReplayDialog(
+            self.root,
+            initial_dir=init_dir,
+            in_match=bool(self.latest_state.get("inMatch", False)),
+        )
+        if dlg.result is None:
+            return
+        req = dlg.result
+        pre_cmds = copy.deepcopy(self.movie_commands)
+        pre_hdr = copy.deepcopy(self.movie_header)
+        pre_cps = dict(self.movie_checkpoints)
+        self._set_local_toast(f"Importing {Path(str(req['path'])).name}...", hold_seconds=10.0)
+
+        def worker() -> None:
+            try:
+                res = cli.import_replay(
+                    str(req["path"]),
+                    output_path=req.get("outputPath"),
+                    player_team=req.get("playerTeam"),
+                    include_all_teams=bool(req.get("includeAllTeams", False)),
+                    load_into_agent=bool(req.get("loadIntoAgent", True)),
+                    run_lint=bool(req.get("runLint", False)),
+                    include_movie=True,
+                )
+                self._ui_queue.put(("replay_imported", (res, pre_cmds, pre_hdr, pre_cps)))
+            except Exception as exc:
+                self._ui_queue.put(("rpc_err", ("replay.import", str(exc))))
+
+        threading.Thread(target=worker, name="rwtas-import-replay", daemon=True).start()
 
     def _save_movie_dialog(self) -> None:
         init_dir = self.user_prefs.last_movie_dir if hasattr(self, "user_prefs") else ""

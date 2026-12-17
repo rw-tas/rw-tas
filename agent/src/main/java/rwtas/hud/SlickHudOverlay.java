@@ -36,6 +36,9 @@ public final class SlickHudOverlay {
     private volatile int displayMode = MODE_COMPACT;
     private volatile boolean waypointOverlayEnabled = false;
     private volatile int waypointOverlayLookaheadTicks = 300;
+    private volatile boolean attackRangeRingsEnabled = false;
+    private volatile boolean sightRangeRingsEnabled = false;
+    private volatile String ringScope = WaypointOverlayRenderer.RING_SCOPE_SELECTED;
 
     private Object bgColor;
     private Object textColor;
@@ -78,6 +81,30 @@ public final class SlickHudOverlay {
         this.waypointOverlayLookaheadTicks = Math.max(10, Math.min(ticks, 6000));
     }
 
+    public boolean isAttackRangeRingsEnabled() {
+        return attackRangeRingsEnabled;
+    }
+
+    public void setAttackRangeRingsEnabled(boolean enabled) {
+        this.attackRangeRingsEnabled = enabled;
+    }
+
+    public boolean isSightRangeRingsEnabled() {
+        return sightRangeRingsEnabled;
+    }
+
+    public void setSightRangeRingsEnabled(boolean enabled) {
+        this.sightRangeRingsEnabled = enabled;
+    }
+
+    public String getRingScope() {
+        return ringScope;
+    }
+
+    public void setRingScope(String scope) {
+        this.ringScope = WaypointOverlayRenderer.normalizeRingScope(scope);
+    }
+
     public void render(Object slickGame, Object container, Object graphics, TasRuntime runtime) {
         if (!runtime.getConfig().isEnabled() || runtime.isMultiplayerLocked()) {
             return;
@@ -105,8 +132,16 @@ public final class SlickHudOverlay {
         if (!SlickGraphicsBridge.ensureInitialized(graphics)) {
             return;
         }
-        if (waypointOverlayEnabled) {
-            waypointOverlayRenderer.render(graphics, engine, runtime, waypointOverlayLookaheadTicks);
+        if (waypointOverlayEnabled || attackRangeRingsEnabled || sightRangeRingsEnabled) {
+            waypointOverlayRenderer.render(
+                    graphics,
+                    engine,
+                    runtime,
+                    waypointOverlayEnabled,
+                    waypointOverlayLookaheadTicks,
+                    attackRangeRingsEnabled,
+                    sightRangeRingsEnabled,
+                    ringScope);
         }
         if (displayMode == MODE_HIDDEN) {
             return;

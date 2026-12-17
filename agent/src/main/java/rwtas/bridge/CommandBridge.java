@@ -230,7 +230,7 @@ final class CommandBridge {
         return unitIds;
     }
 
-    private static TasWaypoint captureWaypoint(Object wpObj) throws Throwable {
+    static TasWaypoint captureWaypoint(Object wpObj) throws Throwable {
         Object typeObj = RwHandles.wpTypeField.get(wpObj);
         String typeName = (typeObj instanceof Enum) ? ((Enum<?>) typeObj).name() : "move";
 

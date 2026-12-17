@@ -9,6 +9,7 @@ import rwtas.ipc.TasIpcServer;
 import rwtas.movie.MovieLinter;
 import rwtas.movie.MovieManager;
 import rwtas.replay.ReplayExporter;
+import rwtas.replay.ReplayImporter;
 import rwtas.savestate.GreenzoneBuffer;
 import rwtas.savestate.SavestateManager;
 import rwtas.verify.MovieReplayVerifier;
@@ -30,6 +31,8 @@ public final class TasRuntime {
     private final SavestateManager savestateManager;
     private final MovieManager movieManager;
     private final ReplayExporter replayExporter;
+    private final ReplayImporter replayImporter;
+    private final UnitTrailBuffer unitTrailBuffer;
     private final SlickHudOverlay hudOverlay;
     private final HotkeyManager hotkeyManager;
     private final StepEquivalenceVerifier verifier;
@@ -61,6 +64,8 @@ public final class TasRuntime {
         this.savestateManager = new SavestateManager(config);
         this.movieManager = new MovieManager(config);
         this.replayExporter = new ReplayExporter(config);
+        this.replayImporter = new ReplayImporter();
+        this.unitTrailBuffer = new UnitTrailBuffer(config);
         this.hudOverlay = new SlickHudOverlay();
         this.hotkeyManager = new HotkeyManager(this);
         this.verifier = new StepEquivalenceVerifier(config);
@@ -140,6 +145,14 @@ public final class TasRuntime {
         return replayExporter;
     }
 
+    public ReplayImporter getReplayImporter() {
+        return replayImporter;
+    }
+
+    public UnitTrailBuffer getUnitTrailBuffer() {
+        return unitTrailBuffer;
+    }
+
     public SlickHudOverlay getHudOverlay() {
         return hudOverlay;
     }
@@ -211,6 +224,7 @@ public final class TasRuntime {
             this.replayExporter.abortExport("multiplayer_lock");
         }
         this.savestateManager.clearPendingRequest();
+        this.unitTrailBuffer.clear();
         this.tickController.setTurbo(false);
         this.tickController.setSpeedMultiplier(1.0f);
         this.tickController.setPaused(false);

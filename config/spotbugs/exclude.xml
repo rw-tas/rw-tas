@@ -17,6 +17,7 @@
             <Class name="rwtas.hud.HotkeyManager"/>
             <Class name="rwtas.movie.MovieManager"/>
             <Class name="rwtas.movie.TasMovie"/>
+            <Class name="rwtas.replay.ReplayImporter$ImportResult"/>
             <Class name="rwtas.savestate.SavestateManager"/>
         </Or>
         <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2,MS_EXPOSE_REP"/>

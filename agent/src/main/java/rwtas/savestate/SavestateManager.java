@@ -547,6 +547,10 @@ public final class SavestateManager {
             if (runtime.getReplayExporter().isExporting()) {
                 runtime.getReplayExporter().abortExport("savestate_loaded");
             }
+            if (runtime.getUnitTrailBuffer().isEnabled()) {
+                runtime.getUnitTrailBuffer().pruneAfterTick(
+                        state.getTick(), EngineBridge.captureUnitTrailSamples(engine));
+            }
             runtime.getMovieManager().onSavestateLoaded(engine, state.getTick(), runtime, preserveMovie);
         }
         return true;
