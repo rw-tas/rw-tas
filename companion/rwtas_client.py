@@ -501,22 +501,62 @@ class RwTasClient:
         selected_only: bool = False,
         limit: int = 500,
         exclude_trees: bool = False,
+        include_details: bool = False,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"selectedOnly": bool(selected_only), "limit": int(limit)}
         if team is not None:
             params["team"] = int(team)
         if exclude_trees:
             params["excludeTrees"] = True
+        if include_details:
+            params["includeDetails"] = True
         return self.call("memory.units", params)
 
     def get_teams(self) -> dict[str, Any]:
         return self.call("memory.teams")
 
-    def get_map(self, max_grid_dim: int | None = None) -> dict[str, Any]:
+    def get_map(
+        self,
+        max_grid_dim: int | None = None,
+        include_intel: bool = False,
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if max_grid_dim is not None:
             params["maxGridDim"] = int(max_grid_dim)
+        if include_intel:
+            params["includeIntel"] = True
         return self.call("memory.map", params)
+
+    def get_ai(self, team: int | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if team is not None:
+            params["team"] = int(team)
+        return self.call("memory.ai", params)
+
+    def get_projectiles(self, team: int | None = None, limit: int = 500) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if team is not None:
+            params["team"] = int(team)
+        return self.call("memory.projectiles", params)
+
+    def get_triggers(self) -> dict[str, Any]:
+        return self.call("memory.triggers")
+
+    def get_actions(
+        self,
+        *,
+        unit_id: int | None = None,
+        unit_type: str | None = None,
+        team: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if unit_id is not None:
+            params["unitId"] = int(unit_id)
+        if unit_type is not None and str(unit_type).strip():
+            params["unitType"] = str(unit_type).strip()
+        if team is not None:
+            params["team"] = int(team)
+        return self.call("memory.actions", params)
 
     def get_trails(
         self,
@@ -573,6 +613,7 @@ class RwTasClient:
         attack_range_rings: bool | None = None,
         sight_range_rings: bool | None = None,
         ring_scope: str | None = None,
+        astar_paths: bool | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if waypoint_overlay is not None:
@@ -585,6 +626,8 @@ class RwTasClient:
             params["sightRangeRings"] = bool(sight_range_rings)
         if ring_scope is not None:
             params["ringScope"] = str(ring_scope)
+        if astar_paths is not None:
+            params["astarPaths"] = bool(astar_paths)
         return self.call("overlay.setConfig", params)
 
     def capture_hash(self, include_dump: bool = False, include_sidecar: bool = False) -> dict[str, Any]:

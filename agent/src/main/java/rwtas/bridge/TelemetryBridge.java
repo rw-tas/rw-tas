@@ -24,13 +24,14 @@ final class TelemetryBridge {
     private TelemetryBridge() {
     }
 
-    private static final class FogContext {
+    static final class FogContext {
         final Object playerTeam;
         final int playerTeamId;
         final int playerAlliance;
         final boolean fogEnabled;
         final byte[][] fogGrid;
         final float tileWidth;
+        final float tileHeight;
         final float invTileW;
         final float invTileH;
         final int tilesX;
@@ -43,6 +44,7 @@ final class TelemetryBridge {
                 boolean fogEnabled,
                 byte[][] fogGrid,
                 float tileWidth,
+                float tileHeight,
                 float invTileW,
                 float invTileH,
                 int tilesX,
@@ -53,6 +55,7 @@ final class TelemetryBridge {
             this.fogEnabled = fogEnabled;
             this.fogGrid = fogGrid;
             this.tileWidth = tileWidth;
+            this.tileHeight = tileHeight;
             this.invTileW = invTileW;
             this.invTileH = invTileH;
             this.tilesX = tilesX;
@@ -60,7 +63,7 @@ final class TelemetryBridge {
         }
     }
 
-    private static FogContext captureFogContext(Object engine) throws Throwable {
+    static FogContext captureFogContext(Object engine) throws Throwable {
         Object playerTeam = RwHandles.playerTeamField.get(engine);
         int playerTeamId = playerTeam != null ? RwHandles.teamIdField.getInt(playerTeam) : 0;
         int playerAlliance = playerTeam != null ? RwHandles.teamAllianceGroupField.getInt(playerTeam) : playerTeamId;
@@ -69,6 +72,7 @@ final class TelemetryBridge {
 
         boolean fogEnabled = false;
         float tileW = 20.0f;
+        float tileH = 20.0f;
         float invTileW = 1.0f / 20.0f;
         float invTileH = 1.0f / 20.0f;
         int tilesX = 0;
@@ -79,15 +83,26 @@ final class TelemetryBridge {
             int tw = RwHandles.mapTileWidthField.getInt(gameMap);
             int th = RwHandles.mapTileHeightField.getInt(gameMap);
             tileW = tw > 0 ? (float) tw : 20.0f;
+            tileH = th > 0 ? (float) th : 20.0f;
             float rVal = RwHandles.mapInvTileWidthField.getFloat(gameMap);
             float sVal = RwHandles.mapInvTileHeightField.getFloat(gameMap);
             invTileW = rVal > 0.0f ? rVal : (1.0f / tileW);
-            invTileH = sVal > 0.0f ? sVal : (1.0f / (th > 0 ? (float) th : 20.0f));
+            invTileH = sVal > 0.0f ? sVal : (1.0f / tileH);
             tilesX = Math.max(0, RwHandles.mapWidthTilesField.getInt(gameMap));
             tilesY = Math.max(0, RwHandles.mapHeightTilesField.getInt(gameMap));
         }
         return new FogContext(
-                playerTeam, playerTeamId, playerAlliance, fogEnabled, fogGrid, tileW, invTileW, invTileH, tilesX, tilesY);
+                playerTeam,
+                playerTeamId,
+                playerAlliance,
+                fogEnabled,
+                fogGrid,
+                tileW,
+                tileH,
+                invTileW,
+                invTileH,
+                tilesX,
+                tilesY);
     }
 
     /**
@@ -120,7 +135,7 @@ final class TelemetryBridge {
         return true;
     }
 
-    private static boolean isEnemyTeam(Object unitTeam, int teamId, FogContext fog) throws Throwable {
+    static boolean isEnemyTeam(Object unitTeam, int teamId, FogContext fog) throws Throwable {
         if (unitTeam == null || teamId < 0 || fog == null) {
             return false;
         }
@@ -137,6 +152,17 @@ final class TelemetryBridge {
             Integer teamFilter,
             boolean selectedOnly,
             boolean excludeTrees,
+            int limit) {
+        return captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, excludeTrees, false, limit);
+    }
+
+    static List<Map<String, Object>> captureUnitTelemetry(
+            Object engine,
+            UnitTracker tracker,
+            Integer teamFilter,
+            boolean selectedOnly,
+            boolean excludeTrees,
+            boolean includeDetails,
             int limit) {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
         if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
@@ -169,7 +195,11 @@ final class TelemetryBridge {
                 if (teamFilter != null && teamFilter.intValue() != teamId) {
                     continue;
                 }
-                result.add(buildUnitTelemetryRow(u, team, teamId, selected, isTree, tracker, fog));
+                Map<String, Object> row = buildUnitTelemetryRow(u, team, teamId, selected, isTree, tracker, fog);
+                if (includeDetails) {
+                    IntelTelemetryBridge.populateUnitDetails(u, fog, row);
+                }
+                result.add(row);
                 if (result.size() >= cap) {
                     break;
                 }
@@ -452,6 +482,10 @@ final class TelemetryBridge {
      * from {@code GameMap} and {@code PathEngine}'s static {@code PathCostLayer} arrays.
      */
     static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim) {
+        return captureMapTelemetry(engine, maxGridDim, false);
+    }
+
+    static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim, boolean includeIntel) {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
             return out;
@@ -494,6 +528,9 @@ final class TelemetryBridge {
             out.put("camera", cam);
 
             populateTerrainGrid(engine, tilesX, tilesY, capDim, out);
+            if (includeIntel) {
+                IntelTelemetryBridge.populateMapIntel(engine, gameMap, tilesX, tilesY, tileW, tileH, out);
+            }
         } catch (Throwable t) {
             TasLogger.error("captureMapTelemetry failed", t);
         }

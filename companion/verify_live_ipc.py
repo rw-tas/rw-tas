@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from companion.rwtas_client import RpcError, RwTasClient
-from companion.scripting import TasScriptContext
+from companion.scripting import TasScriptContext, run_reactive_compile_source
+from companion.seed_hunter import SeedHunter
 
 
 def wait_for_match(client: RwTasClient, timeout_s: float = 40.0) -> dict:
@@ -447,12 +448,112 @@ def main() -> int:
             initial_seed=orig_seed,
         )
 
+        # 14. v1.3.0 Live Verification: Hidden RW Engine Intel, A* Path Overlay, Reactive Compiler & Seed Hunter:
+        ai_res = client.get_ai()
+        ai_teams = ai_res.get("aiTeams") or []
+        assert len(ai_teams) >= 1, f"Expected >= 1 AI team on Mission 1: {ai_res}"
+        ai0 = ai_teams[0]
+        assert isinstance(ai0.get("baseZones"), list) and isinstance(ai0.get("attackGroups"), list), f"Bad AI schema: {ai0}"
+        assert isinstance(ai0.get("transportGroups"), list) and "credits" in ai0, f"Bad AI team fields: {ai0}"
+
+        proj_res = client.get_projectiles()
+        assert isinstance(proj_res.get("projectiles"), list), f"Bad memory.projectiles payload: {proj_res}"
+
+        trig_res = client.get_triggers()
+        assert trig_res.get("hasMissionEngine") is True and trig_res.get("isSkirmish") is False, f"Bad triggers header: {trig_res}"
+        assert isinstance(trig_res.get("survival"), dict), f"Missing survival block: {trig_res}"
+        trig_list = trig_res.get("triggers") or []
+        assert len(trig_list) > 0, f"Expected Mission 1 triggers: {trig_res}"
+        assert any("objective" in str(t.get("type", "")).lower() or "objective" in str(t.get("id", "")).lower() for t in trig_list), (
+            f"Expected Mission 1 objective trigger: {trig_list[:5]}"
+        )
+
+        act_res = client.get_actions()
+        act_types = act_res.get("unitTypes") or {}
+        assert isinstance(act_types, dict) and len(act_types) > 0, f"Expected live unit action catalog: {act_res}"
+        sample_acts = next((v for v in act_types.values() if isinstance(v, list) and v), None)
+        assert sample_acts is not None and "actionId" in sample_acts[0] and "creditsCost" in sample_acts[0], (
+            f"Bad memory.actions item schema: {sample_acts}"
+        )
+
+        # Extended memory.units(includeDetails=true) vs lean default (includeDetails=false)
+        u_lean = client.get_units(team=0, exclude_trees=True, include_details=False).get("units", [])
+        assert u_lean and "turrets" not in u_lean[0] and "waypoints" not in u_lean[0], f"Default memory.units not lean: {u_lean[0]}"
+        u_det = client.get_units(team=0, exclude_trees=True, include_details=True).get("units", [])
+        assert len(u_det) > 0
+        for du in u_det[:5]:
+            for k in ("z", "facing", "vx", "vy", "turrets", "factory", "waypoints", "path"):
+                assert k in du, f"Missing '{k}' in memory.units(includeDetails=true): {du}"
+            assert isinstance(du["turrets"], list) and isinstance(du["waypoints"], list)
+
+        # Extended memory.map(includeIntel=true) vs lean default (includeIntel=false)
+        assert "resourcePools" not in mm_res and "fog" not in mm_res, f"Default memory.map not lean: {mm_res.keys()}"
+        mm_intel = client.get_map(max_grid_dim=48, include_intel=True)
+        pools = mm_intel.get("resourcePools") or []
+        fog = mm_intel.get("fog") or {}
+        assert len(pools) > 0 and "x" in pools[0] and "y" in pools[0], f"Expected Mission 1 resourcePools: {mm_intel}"
+        assert int(fog.get("totalTiles", 0)) > 0 and "exploredRatio" in fog and "visibleRatio" in fog, f"Bad fog summary: {fog}"
+
+        # A* path HUD overlay toggle round-trip
+        ov_astar = client.set_overlay_config(astar_paths=True)
+        assert ov_astar.get("ok") is True and ov_astar.get("astarPaths") is True, f"Bad astarPaths setConfig: {ov_astar}"
+        assert client.get_overlay_config().get("astarPaths") is True
+        client.set_overlay_config(astar_paths=False)
+
+        # Pillar 2: Live closed-loop reactive script compilation -> deterministic .rwtas commands
+        reactive_src = (
+            "ai_teams = ctx.ai()\n"
+            "trigs = ctx.triggers()\n"
+            "me = ctx.units(team=ctx.team, mobile_only=True)\n"
+            "assert len(ai_teams) >= 1 and len(trigs.get('triggers', [])) > 0 and len(me) > 0\n"
+            "u = me[0]\n"
+            "ctx.move(ctx.tick, [u['id']], u['x'] + 40.0, u['y'] + 20.0)\n"
+            "ctx.step(5)\n"
+            "ctx.attack_mode(ctx.tick, [u['id']], 'aggressive')\n"
+            "ctx.step(5)\n"
+        )
+        r_ok, r_out, r_cmds = run_reactive_compile_source(
+            reactive_src,
+            client,
+            base_commands=[],
+            start_tick=0,
+            default_team=0,
+            max_live_ticks=200,
+            timeout_s=20.0,
+        )
+        assert r_ok is True, f"Live reactive compile failed: {r_out}"
+        assert len(r_cmds) == 2, f"Expected 2 compiled reactive commands, got {len(r_cmds)}: {r_cmds}"
+        assert int(r_cmds[0]["tick"]) == 0 and int(r_cmds[1]["tick"]) == 5, f"Unexpected compiled ticks: {r_cmds}"
+        assert r_cmds[1].get("attackMode") == "aggressive", f"Expected attackMode command: {r_cmds[1]}"
+
+        # Pillar 3: Live SeedHunter sweep (2 seeds at T90 with ai_weakness objective)
+        hunter = SeedHunter(
+            client=client,
+            base_commands=[],
+            eval_tick=90,
+            objective="ai_weakness",
+            trial_timeout_s=20.0,
+        )
+        hunt_res = hunter.run([12345, 12346])
+        assert hunt_res.seeds_tested == 2 and hunt_res.best is not None and len(hunt_res.results) == 2, f"Bad hunt result: {hunt_res}"
+        for tr in hunt_res.results:
+            assert tr.error == "" and tr.tick == 90 and tr.player_credits > 0.0, f"Bad seed trial: {tr}"
+            assert isinstance(tr.ai_summary, str) and len(tr.ai_summary) > 0, f"Missing ai_summary: {tr}"
+        # Restore original movie commands & seed cleanly
+        client.replace_all_commands(
+            orig_cmds,
+            increment_rerecord=False,
+            auto_resync=False,
+            initial_seed=orig_seed,
+        )
+
         print(
             f"[IPC] PASS: Live WebSocket IPC, Memory Watch, Scripting, Slot S/L, Exact-Tick Seek (T143/T83/T143), "
             f"Edit Auto-Resync, Phase 10A Greenzone Preservation (@T65 pinned), Phase 9 Optimizer Sweep "
             f"({opt_res.baseline_score:.1f} -> {opt_res.best.score:.1f}, trials={len(opt_res.trials)}, "
             f"T160={h160_best['combinedSha256'][:12]}), Phase 8 Lint/Remap (999999->{first_unit['id']} symbolic_tag, "
-            f"{rpt2.get('checkpointCheckedCount')} CPs verified), & v1.1/v1.2.0 Hotkeys/Overlay/Rings/Trails/ReplayImport/Minimap({cols}x{rows})/Sidecar/CrossSeed 100% bit-exact"
+            f"{rpt2.get('checkpointCheckedCount')} CPs verified), v1.1/v1.2.0 Hotkeys/Overlay/Rings/Trails/ReplayImport/Minimap({cols}x{rows})/Sidecar/CrossSeed, "
+            f"& v1.3.0 Intel(ai={len(ai_teams)},trigs={len(trig_list)},pools={len(pools)})/ReactiveCompile({len(r_cmds)} cmds)/SeedHunter(best={hunt_res.best.seed}) 100% bit-exact"
         )
         return 0
     finally:

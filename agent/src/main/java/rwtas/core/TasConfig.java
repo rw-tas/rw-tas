@@ -20,6 +20,7 @@ public final class TasConfig {
     private final int maxTurboTicksPerFrame;
     private final long turboFrameBudgetNanos;
     private final Integer fixedSeed;
+    private final Integer aiDifficulty;
     private final String autoLoadMap;
     private final String logFilePath;
     private final String runsDirPath;
@@ -55,6 +56,7 @@ public final class TasConfig {
             int maxTurboTicksPerFrame,
             long turboFrameBudgetNanos,
             Integer fixedSeed,
+            Integer aiDifficulty,
             String autoLoadMap,
             String logFilePath,
             String runsDirPath,
@@ -88,6 +90,7 @@ public final class TasConfig {
         this.maxTurboTicksPerFrame = maxTurboTicksPerFrame;
         this.turboFrameBudgetNanos = turboFrameBudgetNanos;
         this.fixedSeed = fixedSeed;
+        this.aiDifficulty = aiDifficulty;
         this.autoLoadMap = autoLoadMap;
         this.logFilePath = logFilePath;
         this.runsDirPath = runsDirPath;
@@ -123,6 +126,7 @@ public final class TasConfig {
         int maxTurboTicks = parseInt(getPropOrArg("rwtas.maxTurboTicks", "maxTurboTicks", args), 32);
         long turboBudgetMs = parseInt(getPropOrArg("rwtas.turboBudgetMs", "turboBudgetMs", args), 12);
         Integer fixedSeed = parseNullableInt(getPropOrArg("rwtas.fixedSeed", "fixedSeed", args));
+        Integer aiDifficulty = parseNullableInt(getPropOrArg("rwtas.aiDifficulty", "aiDifficulty", args));
         String autoLoadMap = getPropOrArg("rwtas.autoLoadMap", "autoLoadMap", args);
         String logFile = getPropOrArg("rwtas.logFile", "logFile", args);
         String runsDir = getPropOrArg("rwtas.runsDir", "runsDir", args);
@@ -182,6 +186,7 @@ public final class TasConfig {
                 Math.max(1, maxTurboTicks),
                 Math.max(1L, turboBudgetMs) * 1_000_000L,
                 fixedSeed,
+                aiDifficulty,
                 autoLoadMap,
                 logFile,
                 runsDir,
@@ -310,6 +315,10 @@ public final class TasConfig {
 
     public Integer getFixedSeed() {
         return fixedSeed;
+    }
+
+    public Integer getAiDifficulty() {
+        return aiDifficulty;
     }
 
     public String getAutoLoadMap() {

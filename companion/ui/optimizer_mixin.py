@@ -22,9 +22,14 @@ from ..optimizer import (
 )
 from ..parallel_optimizer import ParallelTasOptimizer, ParallelWorkerPool
 from ..rwtas_client import RwTasClient
-from ..rwtas_format import RwtasMovie
+from ..rwtas_format import RwtasMovie, checkpoints_dict_to_list
 from ..script_ide import TasScriptIdeFrame
-from ..scripting import TasScriptContext, run_optimizer_script_source, run_script_source
+from ..scripting import (
+    TasScriptContext,
+    run_optimizer_script_source,
+    run_reactive_compile_source,
+    run_script_source,
+)
 from .dialogs import show_optimizer_help_dialog
 
 
@@ -38,6 +43,8 @@ class OptimizerMixin:
     latest_state: dict[str, Any]
     movie_commands: list[dict[str, Any]]
     movie_header: dict[str, Any] | None
+    movie_units: list[dict[str, Any]]
+    movie_checkpoints: dict[str, str]
     offline_movie: RwtasMovie | None
     branch_manager: BranchManager
     launcher_config: LauncherConfig
@@ -93,7 +100,7 @@ class OptimizerMixin:
         if cli is None or not cli.connected:
             return []
         try:
-            return list(cli.get_units(limit=500).get("units", []))
+            return list(cli.get_units(limit=500, exclude_trees=True).get("units", []))
         except Exception:
             return []
 
@@ -112,6 +119,73 @@ class OptimizerMixin:
 
         threading.Thread(target=worker, name="rwtas-script-macro", daemon=True).start()
 
+    def _run_script_reactive_async(self, src: str) -> None:
+        if self._opt_running:
+            self.var_toast.set("An optimizer or reactive compile is already running.")
+            return
+        cli = self.client
+        if cli is None or not cli.connected:
+            messagebox.showwarning(
+                "Not Connected",
+                "Connect to a live RW-TAS instance before compiling a Reactive Macro script.",
+                parent=self.root,
+            )
+            return
+        team = int(self.latest_state.get("playerTeamId", 0))
+        pre_cmds = copy.deepcopy(self.movie_commands)
+        raw_seed = (self.movie_header or {}).get("initialSeed", self.latest_state.get("seed", 12345))
+        seed = int(raw_seed) if raw_seed is not None else 12345
+        self._opt_cancel_event.clear()
+        self._opt_running = True
+        self.script_ide.clear_output()
+        self.script_ide.set_running(True, is_optimizer=False)
+        self.script_ide.append_output("[REACTIVE] Compiling live reactive script -> .rwtas...\n")
+
+        def worker() -> None:
+            ok = False
+            out_text = ""
+            compiled: list[dict[str, Any]] = []
+            mv: dict[str, Any] | None = None
+            try:
+                ok, out_text, compiled = run_reactive_compile_source(
+                    src,
+                    cli,
+                    base_commands=pre_cmds,
+                    default_team=team,
+                    seed=seed,
+                    cancel_event=self._opt_cancel_event,
+                    on_progress=lambda tick, n_cmds: self._ui_queue.put(("script_reactive_progress", (tick, n_cmds))),
+                )
+                if ok:
+                    cli.replace_all_commands(compiled, increment_rerecord=True, auto_resync=False)
+                    mv = cli.get_movie()
+            except Exception as exc:
+                ok = False
+                out_text = f"{out_text}\n{exc}" if out_text else str(exc)
+            finally:
+                self._ui_queue.put(("script_reactive_done", (ok, out_text, compiled, pre_cmds, mv)))
+
+        threading.Thread(target=worker, name="rwtas-script-reactive", daemon=True).start()
+
+    def _resolve_parallel_script_context(self, workers: int) -> tuple[str, int | None, int | None] | None:
+        map_path = str(self.latest_state.get("mapPath") or (self.movie_header or {}).get("mapPath") or "")
+        movie_seed_raw = (self.movie_header or {}).get("initialSeed", self.latest_state.get("seed"))
+        fixed_seed = int(movie_seed_raw) if movie_seed_raw is not None else None
+        ai_diff_raw = (self.movie_header or {}).get("aiDifficulty")
+        ai_difficulty = int(ai_diff_raw) if ai_diff_raw is not None else None
+        if workers > 1:
+            if not is_valid_rw_install_dir(self.launcher_config.steam_rw_dir):
+                messagebox.showerror(
+                    "Steam RW Folder Needed",
+                    "Configure your Steam Rusted Warfare path via Setup... before using multi-worker parallel search.",
+                    parent=self.root,
+                )
+                return None
+            if not map_path:
+                messagebox.showerror("Map Path Unknown", "Load a match before starting parallel workers.", parent=self.root)
+                return None
+        return map_path, fixed_seed, ai_difficulty
+
     def _run_script_optimizer_async(self, src: str) -> None:
         if self._opt_running:
             self.var_toast.set("An optimizer search is already running.")
@@ -124,6 +198,11 @@ class OptimizerMixin:
                 parent=self.root,
             )
             return
+        workers = self.script_ide.get_worker_count()
+        ctx_info = self._resolve_parallel_script_context(workers)
+        if ctx_info is None:
+            return
+        map_path, fixed_seed, ai_difficulty = ctx_info
         team = int(self.latest_state.get("playerTeamId", 0))
         base_cmds = copy.deepcopy(self.movie_commands)
         self._opt_pre_search_commands = copy.deepcopy(base_cmds)
@@ -135,7 +214,8 @@ class OptimizerMixin:
         self.script_ide.clear_output()
         self.script_ide.set_apply_best_enabled(False)
         self.script_ide.set_running(True, is_optimizer=True)
-        self.script_ide.append_output("[OPTIMIZER] Starting sandboxed optimizer script...\n")
+        worker_note = f" [{workers} parallel workers]" if workers > 1 else ""
+        self.script_ide.append_output(f"[OPTIMIZER] Starting sandboxed optimizer script{worker_note}...\n")
 
         def worker() -> None:
             ok, out_text, res = False, "", None
@@ -147,12 +227,18 @@ class OptimizerMixin:
                     default_team=team,
                     cancel_event=self._opt_cancel_event,
                     on_trial=lambda tr, best: self._ui_queue.put(("script_opt_trial", (tr, best))),
+                    workers=workers,
+                    launcher_config=self.launcher_config if workers > 1 else None,
+                    map_path=map_path,
+                    fixed_seed=fixed_seed,
+                    ai_difficulty=ai_difficulty,
                 )
             finally:
-                try:
-                    cli.replace_all_commands(base_cmds, increment_rerecord=False, auto_resync=False)
-                except Exception:
-                    pass
+                if workers == 1:
+                    try:
+                        cli.replace_all_commands(base_cmds, increment_rerecord=False, auto_resync=False)
+                    except Exception:
+                        pass
                 self._ui_queue.put(("script_opt_done", (ok, out_text, res)))
 
         threading.Thread(target=worker, name="rwtas-script-optimizer", daemon=True).start()
@@ -617,6 +703,21 @@ class OptimizerMixin:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _build_optimizer_best_branch_movie(self, best_commands: list[dict[str, Any]]) -> RwtasMovie:
+        header = copy.deepcopy(self.movie_header) if isinstance(self.movie_header, dict) else {}
+        units = copy.deepcopy(self.movie_units)
+        if not units and self.offline_movie is not None:
+            units = copy.deepcopy(self.offline_movie.units)
+        checkpoints = checkpoints_dict_to_list(self.movie_checkpoints)
+        if not checkpoints and self.offline_movie is not None:
+            checkpoints = copy.deepcopy(self.offline_movie.checkpoints)
+        return RwtasMovie(
+            header=header,
+            units=units,
+            commands=copy.deepcopy(list(best_commands)),
+            checkpoints=checkpoints,
+        )
+
     def _save_optimizer_best_branch(self) -> None:
         res = self._opt_last_result
         if res is None or res.best is None:
@@ -631,8 +732,7 @@ class OptimizerMixin:
         )
         if not name or not name.strip():
             return
-        header = dict(self.movie_header or {})
-        movie = RwtasMovie(header=header, commands=list(best_trial.commands))
+        movie = self._build_optimizer_best_branch_movie(list(best_trial.commands))
         info = self.branch_manager.save_branch(
             name=name.strip(),
             map_name=self._active_map_name(),

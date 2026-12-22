@@ -38,8 +38,13 @@ final class RwHandles {
     static Map<String, Object> attackModeByName;
     static Class<?> actionIdClass;
     static Class<?> unitActionClass;
+    static Class<?> queueUnitActionClass;
+    static Class<?> customCostClass;
+    static Class<?> localeStringClass;
+    static Class<?> localeStringEntryClass;
     static Class<?> unitTypeClass;
     static Class<?> unitTypeEnumClass;
+    static Class<?> pointClass;
     static Class<?> pointFClass;
     static Class<?> modEngineClass;
     static Class<?> modInfoClass;
@@ -63,14 +68,21 @@ final class RwHandles {
     static Class<?> airAmphibJetClass;
     static Class<?> movementTypeClass;
     static Object[] movementTypeConstants;
+    static Class<?> factoryInterfaceClass;
+    static Class<?> factoryBuildingClass;
+    static Class<?> customUnitClass;
+    static Class<?> factoryQueueManagerClass;
+    static Class<?> factoryQueueItemClass;
     static Class<?> teamClass;
     static Class<?> aiControllerClass;
     static Class<?> aiZoneBaseClass;
+    static Class<?> aiGroupBaseClass;
     static Class<?> aiUnitMixEntryClass;
     static Field aiMixEntryUnitTypeField;
     static Class<?> aiBaseZoneClass;
     static Class<?> aiAttackGroupClass;
     static Class<?> aiTransportGroupClass;
+    static Class<?> mapTriggerClass;
     static Class<?> scriptEngineClass;
     static Class<?> scriptRootClass;
     static Class<?> projectileClass;
@@ -91,6 +103,14 @@ final class RwHandles {
     static Method actionIdValueMethod;
     static Method actionGetIdMethod;
     static Method actionIsAvailableMethod;
+    static Method actionDescriptionMethod;
+    static Method actionTitleMethod;
+    static Method actionCreditsCostMethod;
+    static Method actionBuildUnitTypeMethod;
+    static Method actionIsQueueMethod;
+    static Method queueActionBuildSpeedMethod;
+    static Method factoryGetActiveItemMethod;
+    static Method factoryGetQueueMethod;
     static Method unitTypeIdMethod;
     static Method unitTypeByNameMethod;
     static Method gameObjectFindUnitMethod;
@@ -221,16 +241,28 @@ final class RwHandles {
     static Field mapTileHeightField;
     static Field mapInvTileWidthField;
     static Field mapInvTileHeightField;
+    static Field mapResourcePoolsField;
     static Field mapWidthTilesField;
     static Field mapHeightTilesField;
     static Field mapFogEnabledField;
     static Field mapFogLosField;
     static Field mapFogRevealedField;
     static Field mapFogRefreshTimerField;
+    static Field projActiveListField;
+    static Field projRemainingLifeField;
+    static Field projSourceUnitField;
+    static Field projTargetUnitField;
+    static Field projTargetGroundField;
+    static Field projSpeedField;
     static Field projVelXField;
     static Field projVelYField;
     static Field projVelZField;
     static Field projWobblePhaseField;
+    static Field projDirectDamageField;
+    static Field projAreaDamageField;
+    static Field projSplashRadiusField;
+    static Field projHeadingField;
+    static Field projBallisticField;
     static Field replayDesyncCountField;
     static Field replayHasGameSetupField;
 
@@ -272,6 +304,14 @@ final class RwHandles {
     static Field wpAddedByActionField;
 
     static Field actionEmptyField;
+    static Field customCostCreditsField;
+    static Field localeStringEntriesField;
+    static Field localeStringCachedField;
+    static Field localeStringKeyField;
+    static Field localeEntryLangField;
+    static Field localeEntryTextField;
+    static Field pointXField;
+    static Field pointYField;
     static Field pointFXField;
     static Field pointFYField;
     static Field modInfoIdField;
@@ -315,14 +355,19 @@ final class RwHandles {
     static Field pathNodeYField;
 
     static Field gameObjectIdField;
+    static Field gameObjectDeletedField;
     static Field gameObjectXField;
     static Field gameObjectYField;
+    static Field gameObjectZField;
     static Field gameObjectAllListField;
     static Field unitAiRegisteredField;
     static Field unitLiveListField;
     static Field unitIsDeadField;
     static Field unitTeamField;
     static Field unitSeparationDirtyField;
+    static Field unitVelXField;
+    static Field unitVelYField;
+    static Field unitFacingField;
     static Field unitBuildProgressField;
     static Field unitHpField;
     static Field unitMaxHpField;
@@ -344,6 +389,7 @@ final class RwHandles {
     static Constructor<?> geoCellCtor;
     static Field geoBucketSizeField;
     static Field geoBucketArrayField;
+    static Field turretAngleField;
     static Field turretIdleAngleField;
     static Field turretReloadTimerField;
     static Field turretShootDelayField;
@@ -351,6 +397,8 @@ final class RwHandles {
     static Field turretSweepTimerField;
     static Field turretSweepTargetField;
     static Field turretFlagMField;
+    static Field unitWaypointCountField;
+    static Field unitWaypointArrayField;
     static Field unitActivePathRequestField;
     static Field unitAiBaseZoneField;
     static Field unitAiBaseReachableField;
@@ -375,6 +423,18 @@ final class RwHandles {
     static Field hoverCraftPhaseField;
     static Field airGunshipPhaseField;
     static Field airAmphibJetPhaseField;
+
+    static Field factoryBuildingManagerField;
+    static Field customUnitFactoryManagerField;
+    static Field factoryMgrRallyPointField;
+    static Field factoryMgrQueueField;
+    static Field factoryMgrActiveProgressField;
+    static Field factoryMgrActiveItemField;
+    static Field queueItemCountField;
+    static Field queueItemBuildSpeedField;
+    static Field queueItemUnitTypeField;
+    static Field queueItemActionIdField;
+    static Field queueItemProgressField;
 
     static Field teamMaxSlotsField;
     static Field teamIdField;
@@ -414,13 +474,23 @@ final class RwHandles {
 
     static Field aiZoneIdField;
     static Field aiZoneOwnerField;
+    static Field aiZoneXField;
+    static Field aiZoneYField;
+    static Field aiZoneRadiusField;
     static Field aiZoneRemovedField;
+    static Field aiGroupMembersField;
 
     static Field aiBaseAccumDeltaField;
+    static Field aiBaseStateField;
+    static Field aiBaseBuildDelayField;
+    static Field aiBaseUnitsCacheField;
     static Field aiBaseUnderAttackField;
     static Field aiBaseUnderAttackRawField;
     static Field aiBaseAttackTimerField;
     static Field aiBaseYField;
+    static Field aiBaseTargetBuildingField;
+    static Field aiBaseUnaffordableBuildingCostField;
+    static Field aiBaseUnaffordableShortfallField;
     static Field aiBaseCField;
     static Field aiBaseDField;
     static Field aiBaseFField;
@@ -431,6 +501,8 @@ final class RwHandles {
     static Field aiBaseKField;
     static Field aiBaseLField;
     static Field aiBaseMField;
+    static Field aiBaseTargetFactoryUnitField;
+    static Field aiBaseUnaffordableFactoryCostField;
 
     static Field aiAtkBaseZoneField;
     static Field aiAtkWaitTimerField;
@@ -446,6 +518,7 @@ final class RwHandles {
     static Field aiAtkAgeField;
     static Field aiAtkRecruitCooldownField;
     static Field aiAtkOrderCooldownField;
+    static Field aiAtkDesiredSizeField;
     static Field aiAtkLastDmgMsField;
     static Field aiAtkLastAttackerField;
     static Field aiAtkMoveTypeField;
@@ -459,15 +532,47 @@ final class RwHandles {
     static Field aiTransJField;
     static Field aiTransKField;
     static Field aiTransDesiredCountField;
+    static Field aiTransTargetUnitField;
+    static Field aiTransReadyField;
+    static Field aiTransTargetXField;
+    static Field aiTransTargetYField;
     static Field settingsAiDifficultyField;
     static Field settingsSlickFullScreenField;
     static Field settingsSlickBorderlessField;
     static Field settingsEnableMouseCaptureField;
+    static Field settingsRenderVsyncField;
+    static Field settingsRenderSmoothDeltaField;
+    static Field settingsShaderEffectsField;
+    static Field settingsTeamShadersField;
+    static Field settingsRenderExtraShadowsField;
+    static Field settingsRenderFancyWaterField;
+    static Field settingsRenderCloudsField;
+    static Field settingsSoftFogFadingField;
+    static Field settingsRenderAntiAliasField;
+    static Field settingsHighGraphicsField;
     static Field missionBriefingPendingField;
+    static Field missionSurvivalActiveField;
     static Field missionIsSkirmishField;
+    static Field missionWaveNumberField;
+    static Field missionWaveTimerField;
+    static Field missionTriggersListField;
     static Field missionTriggerTimeField;
     static Field missionVictoryTimeField;
     static Field missionCameraPanCooldownField;
+    static Field triggerNameField;
+    static Field triggerRawIdField;
+    static Field triggerIdField;
+    static Field triggerTypeField;
+    static Field triggerActivatedField;
+    static Field triggerActivatedMsField;
+    static Field triggerWarmupStartMsField;
+    static Field triggerRepeatCountField;
+    static Field triggerRepeatDelayMsField;
+    static Field triggerDelayMsField;
+    static Field triggerWarmupMsField;
+    static Field triggerTeamField;
+    static Field triggerTextField;
+    static Field triggerGlobalMsgField;
 
     private RwHandles() {
     }
@@ -571,6 +676,16 @@ final class RwHandles {
         settingsSlickFullScreenField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_SLICK_FULLSCREEN);
         settingsSlickBorderlessField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_SLICK_BORDERLESS);
         settingsEnableMouseCaptureField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_ENABLE_MOUSE_CAPTURE);
+        settingsRenderVsyncField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_RENDER_VSYNC);
+        settingsRenderSmoothDeltaField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_RENDER_SMOOTH_DELTA);
+        settingsShaderEffectsField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_SHADER_EFFECTS);
+        settingsTeamShadersField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_TEAM_SHADERS);
+        settingsRenderExtraShadowsField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_RENDER_EXTRA_SHADOWS);
+        settingsRenderFancyWaterField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_RENDER_FANCY_WATER);
+        settingsRenderCloudsField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_RENDER_CLOUDS);
+        settingsSoftFogFadingField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_SOFT_FOG_FADING);
+        settingsRenderAntiAliasField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_RENDER_ANTI_ALIAS);
+        settingsHighGraphicsField = field(settingsClass, Rw115Mappings.FIELD_SETTINGS_HIGH_GRAPHICS);
     }
 
     private static void bindSlickAndInput(ClassLoader cl) throws Exception {
@@ -613,6 +728,7 @@ final class RwHandles {
         mapTileHeightField = field(gameMapClass, Rw115Mappings.FIELD_MAP_TILE_HEIGHT);
         mapInvTileWidthField = field(gameMapClass, Rw115Mappings.FIELD_MAP_INV_TILE_WIDTH);
         mapInvTileHeightField = field(gameMapClass, Rw115Mappings.FIELD_MAP_INV_TILE_HEIGHT);
+        mapResourcePoolsField = field(gameMapClass, Rw115Mappings.FIELD_MAP_RESOURCE_POOLS);
         mapWidthTilesField = field(gameMapClass, Rw115Mappings.FIELD_MAP_WIDTH_TILES);
         mapHeightTilesField = field(gameMapClass, Rw115Mappings.FIELD_MAP_HEIGHT_TILES);
         mapFogEnabledField = field(gameMapClass, Rw115Mappings.FIELD_MAP_FOG_ENABLED);
@@ -621,10 +737,21 @@ final class RwHandles {
         mapFogRefreshTimerField = field(gameMapClass, Rw115Mappings.FIELD_MAP_FOG_REFRESH_TIMER);
 
         projectileClass = loadClass(Rw115Mappings.CLASS_PROJECTILE, cl);
+        projActiveListField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_ACTIVE_LIST);
+        projRemainingLifeField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_REMAINING_LIFE);
+        projSourceUnitField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_SOURCE_UNIT);
+        projTargetUnitField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_TARGET_UNIT);
+        projTargetGroundField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_TARGET_GROUND);
+        projSpeedField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_SPEED);
         projVelXField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_VEL_X);
         projVelYField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_VEL_Y);
         projVelZField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_VEL_Z);
         projWobblePhaseField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_WOBBLE_PHASE);
+        projDirectDamageField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_DIRECT_DAMAGE);
+        projAreaDamageField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_AREA_DAMAGE);
+        projSplashRadiusField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_SPLASH_RADIUS);
+        projHeadingField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_HEADING);
+        projBallisticField = field(projectileClass, Rw115Mappings.FIELD_PROJECTILE_BALLISTIC);
 
         replayDesyncCountField = field(replayEngineClass, Rw115Mappings.FIELD_REPLAY_DESYNC_COUNT);
         replayHasGameSetupField = field(replayEngineClass, Rw115Mappings.FIELD_REPLAY_HAS_GAME_SETUP);
@@ -640,8 +767,13 @@ final class RwHandles {
         attackModeByName = indexEnumByName(attackModeClass);
         actionIdClass = loadClass(Rw115Mappings.CLASS_ACTION_ID, cl);
         unitActionClass = loadClass(Rw115Mappings.CLASS_UNIT_ACTION, cl);
+        queueUnitActionClass = loadClass(Rw115Mappings.CLASS_QUEUE_UNIT_ACTION, cl);
+        customCostClass = loadClass(Rw115Mappings.CLASS_CUSTOM_COST, cl);
+        localeStringClass = loadClass(Rw115Mappings.CLASS_LOCALE_STRING, cl);
+        localeStringEntryClass = loadClass(Rw115Mappings.CLASS_LOCALE_STRING_ENTRY, cl);
         unitTypeClass = loadClass(Rw115Mappings.CLASS_UNIT_TYPE, cl);
         unitTypeEnumClass = loadClass(Rw115Mappings.CLASS_UNIT_TYPE_ENUM, cl);
+        pointClass = loadClass(Rw115Mappings.CLASS_POINT, cl);
         pointFClass = loadClass(Rw115Mappings.CLASS_POINTF, cl);
         modEngineClass = loadClass(Rw115Mappings.CLASS_MOD_ENGINE, cl);
         modInfoClass = loadClass(Rw115Mappings.CLASS_MOD_INFO, cl);
@@ -662,6 +794,12 @@ final class RwHandles {
         actionGetIdMethod = method(unitActionClass, Rw115Mappings.METHOD_ACTION_GET_ID);
         actionIsAvailableMethod = method(
                 unitActionClass, Rw115Mappings.METHOD_ACTION_IS_AVAILABLE, unitClass, boolean.class);
+        actionDescriptionMethod = method(unitActionClass, Rw115Mappings.METHOD_ACTION_DESCRIPTION);
+        actionTitleMethod = method(unitActionClass, Rw115Mappings.METHOD_ACTION_TITLE);
+        actionCreditsCostMethod = method(unitActionClass, Rw115Mappings.METHOD_ACTION_CREDITS_COST);
+        actionBuildUnitTypeMethod = method(unitActionClass, Rw115Mappings.METHOD_ACTION_BUILD_UNIT_TYPE);
+        actionIsQueueMethod = method(unitActionClass, Rw115Mappings.METHOD_ACTION_IS_QUEUE);
+        queueActionBuildSpeedMethod = method(queueUnitActionClass, Rw115Mappings.METHOD_QUEUE_ACTION_BUILD_SPEED);
         unitTypeIdMethod = method(unitTypeClass, Rw115Mappings.METHOD_UNIT_TYPE_ID);
         unitTypeByNameMethod = method(unitTypeEnumClass, Rw115Mappings.METHOD_UNIT_TYPE_BY_NAME, String.class);
         modGetEnabledMethod = method(modEngineClass, Rw115Mappings.METHOD_MOD_GET_ENABLED);
@@ -706,6 +844,14 @@ final class RwHandles {
         wpAddedByActionField = field(waypointClass, Rw115Mappings.FIELD_WP_ADDED_BY_ACTION);
 
         actionEmptyField = field(unitActionClass, Rw115Mappings.FIELD_ACTION_EMPTY);
+        customCostCreditsField = field(customCostClass, Rw115Mappings.FIELD_CUSTOM_COST_CREDITS);
+        localeStringEntriesField = field(localeStringClass, Rw115Mappings.FIELD_LOCALE_STRING_ENTRIES);
+        localeStringCachedField = field(localeStringClass, Rw115Mappings.FIELD_LOCALE_STRING_CACHED);
+        localeStringKeyField = field(localeStringClass, Rw115Mappings.FIELD_LOCALE_STRING_KEY);
+        localeEntryLangField = field(localeStringEntryClass, Rw115Mappings.FIELD_LOCALE_ENTRY_LANG);
+        localeEntryTextField = field(localeStringEntryClass, Rw115Mappings.FIELD_LOCALE_ENTRY_TEXT);
+        pointXField = field(pointClass, Rw115Mappings.FIELD_POINT_X);
+        pointYField = field(pointClass, Rw115Mappings.FIELD_POINT_Y);
         pointFXField = field(pointFClass, Rw115Mappings.FIELD_POINTF_X);
         pointFYField = field(pointFClass, Rw115Mappings.FIELD_POINTF_Y);
         modInfoIdField = field(modInfoClass, Rw115Mappings.FIELD_MOD_ID);
@@ -826,8 +972,10 @@ final class RwHandles {
         orderableSightTilesMethod = method(orderableUnitClass, Rw115Mappings.METHOD_ORDERABLE_SIGHT_TILES);
 
         gameObjectIdField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_ID);
+        gameObjectDeletedField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_DELETED);
         gameObjectXField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_X);
         gameObjectYField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_Y);
+        gameObjectZField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_Z);
         gameObjectAllListField = field(gameObjectClass, Rw115Mappings.FIELD_GAME_OBJECT_ALL_LIST);
         unitAiRegisteredField = field(unitClass, Rw115Mappings.FIELD_UNIT_AI_REGISTERED);
         unitLiveListField = field(unitClass, Rw115Mappings.FIELD_UNIT_LIVE_LIST);
@@ -836,6 +984,9 @@ final class RwHandles {
         unitIsDeadField = field(unitClass, Rw115Mappings.FIELD_UNIT_IS_DEAD);
         unitTeamField = field(unitClass, Rw115Mappings.FIELD_UNIT_TEAM);
         unitSeparationDirtyField = field(unitClass, Rw115Mappings.FIELD_UNIT_SEPARATION_DIRTY);
+        unitVelXField = field(unitClass, Rw115Mappings.FIELD_UNIT_VEL_X);
+        unitVelYField = field(unitClass, Rw115Mappings.FIELD_UNIT_VEL_Y);
+        unitFacingField = field(unitClass, Rw115Mappings.FIELD_UNIT_FACING);
         unitBuildProgressField = field(unitClass, Rw115Mappings.FIELD_UNIT_BUILD_PROGRESS);
         unitHpField = field(unitClass, Rw115Mappings.FIELD_UNIT_HP);
         unitMaxHpField = field(unitClass, Rw115Mappings.FIELD_UNIT_MAX_HP);
@@ -862,6 +1013,7 @@ final class RwHandles {
         geoBucketSizeField = field(geoBucketClass, Rw115Mappings.FIELD_GEO_BUCKET_SIZE);
         geoBucketArrayField = field(geoBucketClass, Rw115Mappings.FIELD_GEO_BUCKET_ARRAY);
 
+        turretAngleField = field(turretStateClass, Rw115Mappings.FIELD_TURRET_ANGLE);
         turretIdleAngleField = field(turretStateClass, Rw115Mappings.FIELD_TURRET_IDLE_ANGLE);
         turretReloadTimerField = field(turretStateClass, Rw115Mappings.FIELD_TURRET_RELOAD_TIMER);
         turretShootDelayField = field(turretStateClass, Rw115Mappings.FIELD_TURRET_SHOOT_DELAY);
@@ -870,6 +1022,8 @@ final class RwHandles {
         turretSweepTargetField = field(turretStateClass, Rw115Mappings.FIELD_TURRET_SWEEP_TARGET);
         turretFlagMField = field(turretStateClass, Rw115Mappings.FIELD_TURRET_FLAG_M);
 
+        unitWaypointCountField = field(orderableUnitClass, Rw115Mappings.FIELD_UNIT_WAYPOINT_COUNT);
+        unitWaypointArrayField = field(orderableUnitClass, Rw115Mappings.FIELD_UNIT_WAYPOINT_ARRAY);
         unitActivePathRequestField = field(orderableUnitClass, Rw115Mappings.FIELD_UNIT_ACTIVE_PATH_REQUEST);
         unitAiBaseZoneField = field(orderableUnitClass, Rw115Mappings.FIELD_UNIT_AI_BASE_ZONE);
         unitAiBaseReachableField = field(orderableUnitClass, Rw115Mappings.FIELD_UNIT_AI_BASE_REACHABLE);
@@ -902,12 +1056,33 @@ final class RwHandles {
         airGunshipPhaseField = field(airGunshipClass, Rw115Mappings.FIELD_AIR_GUNSHIP_PHASE);
         airAmphibJetClass = loadClass(Rw115Mappings.CLASS_AIR_AMPHIB_JET, cl);
         airAmphibJetPhaseField = field(airAmphibJetClass, Rw115Mappings.FIELD_AIR_AMPHIB_JET_PHASE);
+
+        factoryInterfaceClass = loadClass(Rw115Mappings.CLASS_FACTORY_INTERFACE, cl);
+        factoryGetActiveItemMethod = method(factoryInterfaceClass, Rw115Mappings.METHOD_FACTORY_GET_ACTIVE_ITEM);
+        factoryGetQueueMethod = method(factoryInterfaceClass, Rw115Mappings.METHOD_FACTORY_GET_QUEUE);
+        factoryBuildingClass = loadClass(Rw115Mappings.CLASS_FACTORY_BUILDING, cl);
+        factoryBuildingManagerField = field(factoryBuildingClass, Rw115Mappings.FIELD_FACTORY_BUILDING_MANAGER);
+        customUnitClass = loadClass(Rw115Mappings.CLASS_CUSTOM_UNIT, cl);
+        customUnitFactoryManagerField = field(customUnitClass, Rw115Mappings.FIELD_CUSTOM_UNIT_FACTORY_MANAGER);
+        factoryQueueManagerClass = loadClass(Rw115Mappings.CLASS_FACTORY_QUEUE_MANAGER, cl);
+        factoryMgrRallyPointField = field(factoryQueueManagerClass, Rw115Mappings.FIELD_FACTORY_MGR_RALLY_POINT);
+        factoryMgrQueueField = field(factoryQueueManagerClass, Rw115Mappings.FIELD_FACTORY_MGR_QUEUE);
+        factoryMgrActiveProgressField = field(
+                factoryQueueManagerClass, Rw115Mappings.FIELD_FACTORY_MGR_ACTIVE_PROGRESS);
+        factoryMgrActiveItemField = field(factoryQueueManagerClass, Rw115Mappings.FIELD_FACTORY_MGR_ACTIVE_ITEM);
+        factoryQueueItemClass = loadClass(Rw115Mappings.CLASS_FACTORY_QUEUE_ITEM, cl);
+        queueItemCountField = field(factoryQueueItemClass, Rw115Mappings.FIELD_QUEUE_ITEM_COUNT);
+        queueItemBuildSpeedField = field(factoryQueueItemClass, Rw115Mappings.FIELD_QUEUE_ITEM_BUILD_SPEED);
+        queueItemUnitTypeField = field(factoryQueueItemClass, Rw115Mappings.FIELD_QUEUE_ITEM_UNIT_TYPE);
+        queueItemActionIdField = field(factoryQueueItemClass, Rw115Mappings.FIELD_QUEUE_ITEM_ACTION_ID);
+        queueItemProgressField = field(factoryQueueItemClass, Rw115Mappings.FIELD_QUEUE_ITEM_PROGRESS);
     }
 
     private static void bindTeamsAndAi(ClassLoader cl) throws Exception {
         teamClass = loadClass(Rw115Mappings.CLASS_TEAM, cl);
         aiControllerClass = loadClass(Rw115Mappings.CLASS_AI_CONTROLLER, cl);
         aiZoneBaseClass = loadClass(Rw115Mappings.CLASS_AI_ZONE_BASE, cl);
+        aiGroupBaseClass = loadClass(Rw115Mappings.CLASS_AI_GROUP_BASE, cl);
         aiUnitMixEntryClass = loadClass(Rw115Mappings.CLASS_AI_UNIT_MIX_ENTRY, cl);
         aiMixEntryUnitTypeField = field(aiUnitMixEntryClass, Rw115Mappings.FIELD_AI_MIX_ENTRY_UNIT_TYPE);
         aiBaseZoneClass = loadClass(Rw115Mappings.CLASS_AI_BASE_ZONE, cl);
@@ -959,13 +1134,24 @@ final class RwHandles {
 
         aiZoneIdField = field(aiZoneBaseClass, Rw115Mappings.FIELD_AI_ZONE_ID);
         aiZoneOwnerField = field(aiZoneBaseClass, Rw115Mappings.FIELD_AI_ZONE_OWNER);
+        aiZoneXField = field(aiZoneBaseClass, Rw115Mappings.FIELD_AI_ZONE_X);
+        aiZoneYField = field(aiZoneBaseClass, Rw115Mappings.FIELD_AI_ZONE_Y);
+        aiZoneRadiusField = field(aiZoneBaseClass, Rw115Mappings.FIELD_AI_ZONE_RADIUS);
         aiZoneRemovedField = field(aiZoneBaseClass, Rw115Mappings.FIELD_AI_ZONE_REMOVED);
+        aiGroupMembersField = field(aiGroupBaseClass, Rw115Mappings.FIELD_AI_GROUP_MEMBERS);
 
         aiBaseAccumDeltaField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_ACCUM_DELTA);
+        aiBaseStateField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_STATE);
+        aiBaseBuildDelayField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_BUILD_DELAY);
+        aiBaseUnitsCacheField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_UNITS_CACHE);
         aiBaseUnderAttackField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_UNDER_ATTACK);
         aiBaseUnderAttackRawField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_UNDER_ATTACK_RAW);
         aiBaseAttackTimerField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_ATTACK_TIMER);
         aiBaseYField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_Y);
+        aiBaseTargetBuildingField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_TARGET_BUILDING);
+        aiBaseUnaffordableBuildingCostField = field(
+                aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_UNAFFORDABLE_BUILDING_COST);
+        aiBaseUnaffordableShortfallField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_UNAFFORDABLE_SHORTFALL);
         aiBaseCField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_C);
         aiBaseDField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_D);
         aiBaseFField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_F);
@@ -976,6 +1162,9 @@ final class RwHandles {
         aiBaseKField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_K);
         aiBaseLField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_L);
         aiBaseMField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_M);
+        aiBaseTargetFactoryUnitField = field(aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_TARGET_FACTORY_UNIT);
+        aiBaseUnaffordableFactoryCostField = field(
+                aiBaseZoneClass, Rw115Mappings.FIELD_AI_BASE_UNAFFORDABLE_FACTORY_COST);
 
         aiAtkBaseZoneField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_BASE_ZONE);
         aiAtkWaitTimerField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_WAIT_TIMER);
@@ -991,6 +1180,7 @@ final class RwHandles {
         aiAtkAgeField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_AGE);
         aiAtkRecruitCooldownField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_RECRUIT_COOLDOWN);
         aiAtkOrderCooldownField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_ORDER_COOLDOWN);
+        aiAtkDesiredSizeField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_DESIRED_SIZE);
         aiAtkLastDmgMsField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_LAST_DMG_MS);
         aiAtkLastAttackerField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_LAST_ATTACKER);
         aiAtkMoveTypeField = field(aiAttackGroupClass, Rw115Mappings.FIELD_AI_ATK_MOVE_TYPE);
@@ -1004,15 +1194,39 @@ final class RwHandles {
         aiTransJField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_J);
         aiTransKField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_K);
         aiTransDesiredCountField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_DESIRED_COUNT);
+        aiTransTargetUnitField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_TARGET_UNIT);
+        aiTransReadyField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_READY);
+        aiTransTargetXField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_TARGET_X);
+        aiTransTargetYField = field(aiTransportGroupClass, Rw115Mappings.FIELD_AI_TRANS_TARGET_Y);
     }
 
     private static void bindMissionAndScripts(ClassLoader cl) throws Exception {
         Class<?> missionClass = loadClass(Rw115Mappings.CLASS_MISSION_ENGINE, cl);
         missionBriefingPendingField = field(missionClass, Rw115Mappings.FIELD_MISSION_BRIEFING_PENDING);
+        missionSurvivalActiveField = field(missionClass, Rw115Mappings.FIELD_MISSION_SURVIVAL_ACTIVE);
         missionIsSkirmishField = field(missionClass, Rw115Mappings.FIELD_MISSION_IS_SKIRMISH);
+        missionWaveNumberField = field(missionClass, Rw115Mappings.FIELD_MISSION_WAVE_NUMBER);
+        missionWaveTimerField = field(missionClass, Rw115Mappings.FIELD_MISSION_WAVE_TIMER);
+        missionTriggersListField = field(missionClass, Rw115Mappings.FIELD_MISSION_TRIGGERS_LIST);
         missionTriggerTimeField = field(missionClass, Rw115Mappings.FIELD_MISSION_TRIGGER_TIME);
         missionVictoryTimeField = field(missionClass, Rw115Mappings.FIELD_MISSION_VICTORY_TIME);
         missionCameraPanCooldownField = field(missionClass, Rw115Mappings.FIELD_MISSION_CAMERA_PAN_COOLDOWN);
+
+        mapTriggerClass = loadClass(Rw115Mappings.CLASS_MAP_TRIGGER, cl);
+        triggerNameField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_NAME);
+        triggerRawIdField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_RAW_ID);
+        triggerIdField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_ID);
+        triggerTypeField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_TYPE);
+        triggerActivatedField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_ACTIVATED);
+        triggerActivatedMsField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_ACTIVATED_MS);
+        triggerWarmupStartMsField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_WARMUP_START_MS);
+        triggerRepeatCountField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_REPEAT_COUNT);
+        triggerRepeatDelayMsField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_REPEAT_DELAY_MS);
+        triggerDelayMsField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_DELAY_MS);
+        triggerWarmupMsField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_WARMUP_MS);
+        triggerTeamField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_TEAM);
+        triggerTextField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_TEXT);
+        triggerGlobalMsgField = field(mapTriggerClass, Rw115Mappings.FIELD_TRIGGER_GLOBAL_MSG);
 
         scriptEngineClass = loadClass(Rw115Mappings.CLASS_SCRIPT_ENGINE, cl);
         scriptRootClass = loadClass(Rw115Mappings.CLASS_SCRIPT_ROOT, cl);

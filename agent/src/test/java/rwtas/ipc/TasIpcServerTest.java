@@ -290,28 +290,50 @@ class TasIpcServerTest {
             Map<String, Object> ovSet = MinimalJson.getObject(
                     rpc(in, out, 23, "overlay.setConfig",
                             "{\"waypointOverlay\":true,\"lookaheadTicks\":420,"
-                                    + "\"attackRangeRings\":true,\"sightRangeRings\":true,\"ringScope\":\"enemies\"}"),
+                                    + "\"attackRangeRings\":true,\"sightRangeRings\":true,"
+                                    + "\"ringScope\":\"enemies\",\"astarPaths\":true}"),
                     "result");
             assertEquals(Boolean.TRUE, ovSet.get("waypointOverlay"));
             assertEquals(420, MinimalJson.getInt(ovSet, "lookaheadTicks", -1));
             assertEquals(Boolean.TRUE, ovSet.get("attackRangeRings"));
             assertEquals(Boolean.TRUE, ovSet.get("sightRangeRings"));
             assertEquals("enemies", ovSet.get("ringScope"));
+            assertEquals(Boolean.TRUE, ovSet.get("astarPaths"));
             Map<String, Object> ovGet = MinimalJson.getObject(rpc(in, out, 24, "overlay.getConfig", "{}"), "result");
             assertEquals(Boolean.TRUE, ovGet.get("waypointOverlay"));
             assertEquals(420, MinimalJson.getInt(ovGet, "lookaheadTicks", -1));
             assertEquals(Boolean.TRUE, ovGet.get("attackRangeRings"));
             assertEquals(Boolean.TRUE, ovGet.get("sightRangeRings"));
             assertEquals("enemies", ovGet.get("ringScope"));
+            assertEquals(Boolean.TRUE, ovGet.get("astarPaths"));
+            Map<String, Object> stateWithOv = MinimalJson.getObject(rpc(in, out, 240, "state.get", "{}"), "result");
+            Map<String, Object> stateOvObj = MinimalJson.getObject(stateWithOv, "overlay");
+            assertNotNull(stateOvObj);
+            assertEquals(Boolean.TRUE, stateOvObj.get("astarPaths"));
             rpc(in, out, 25, "overlay.setConfig",
                     "{\"waypointOverlay\":false,\"lookaheadTicks\":300,"
-                            + "\"attackRangeRings\":false,\"sightRangeRings\":false,\"ringScope\":\"selected\"}");
+                            + "\"attackRangeRings\":false,\"sightRangeRings\":false,"
+                            + "\"ringScope\":\"selected\",\"astarPaths\":false}");
+            Map<String, Object> ovReset = MinimalJson.getObject(rpc(in, out, 250, "overlay.getConfig", "{}"), "result");
+            assertEquals(Boolean.FALSE, ovReset.get("astarPaths"));
 
-            // 12. v1.2.0 memory.trails is match-only (-32001) & replay.import validates missing path (-32602)
+            // 12. v1.2.0 / v1.3.0 match-only memory.* RPCs (-32001 when engine == null) & replay.import validation
             Map<String, Object> trailsErr = rpc(in, out, 26, "memory.trails", "{}");
             assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(trailsErr, "error"), "code", 0));
             Map<String, Object> importErr = rpc(in, out, 27, "replay.import", "{}");
             assertEquals(-32602, MinimalJson.getInt(MinimalJson.getObject(importErr, "error"), "code", 0));
+            Map<String, Object> aiErr = rpc(in, out, 28, "memory.ai", "{}");
+            assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(aiErr, "error"), "code", 0));
+            Map<String, Object> projErr = rpc(in, out, 29, "memory.projectiles", "{\"limit\":200}");
+            assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(projErr, "error"), "code", 0));
+            Map<String, Object> trigErr = rpc(in, out, 30, "memory.triggers", "{}");
+            assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(trigErr, "error"), "code", 0));
+            Map<String, Object> actErr = rpc(in, out, 31, "memory.actions", "{\"unitType\":\"tank\"}");
+            assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(actErr, "error"), "code", 0));
+            Map<String, Object> unitsDetErr = rpc(in, out, 32, "memory.units", "{\"includeDetails\":true}");
+            assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(unitsDetErr, "error"), "code", 0));
+            Map<String, Object> mapIntelErr = rpc(in, out, 33, "memory.map", "{\"includeIntel\":true}");
+            assertEquals(-32001, MinimalJson.getInt(MinimalJson.getObject(mapIntelErr, "error"), "code", 0));
         } finally {
             keepDraining.set(false);
             drainer.join(2000);

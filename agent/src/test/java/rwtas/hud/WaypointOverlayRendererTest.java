@@ -132,6 +132,33 @@ class WaypointOverlayRendererTest {
         assertFalse(WaypointOverlayRenderer.shouldDrawHudRingForUnit(neutralTurret, "all_combat", true));
     }
 
+    @Test
+    void astarPathHudOverlayStrictlyRespectsFogOfWar() {
+        float[] nodes = new float[]{110f, 120f, 150f, 180f};
+        EngineBridge.UnitAstarPath friendlyPath = new EngineBridge.UnitAstarPath(
+                10L, 0, true, false, true, true, true, 100f, 100f, nodes);
+        EngineBridge.UnitAstarPath visibleEnemyPath = new EngineBridge.UnitAstarPath(
+                20L, 1, false, true, false, true, true, 400f, 400f, nodes);
+        EngineBridge.UnitAstarPath fogHiddenEnemyPath = new EngineBridge.UnitAstarPath(
+                21L, 1, false, true, false, false, true, 900f, 900f, nodes);
+        EngineBridge.UnitAstarPath emptyFriendlyPath = new EngineBridge.UnitAstarPath(
+                11L, 0, true, false, false, true, true, 100f, 100f, new float[0]);
+
+        // Defensive clone check
+        nodes[0] = 9999f;
+        assertEquals(2, friendlyPath.getNodeCount());
+        assertEquals(110f, friendlyPath.getNodeX(0), 1e-4f);
+        assertEquals(120f, friendlyPath.getNodeY(0), 1e-4f);
+
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudAstarPath(null));
+        assertFalse(WaypointOverlayRenderer.shouldDrawHudAstarPath(emptyFriendlyPath));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudAstarPath(friendlyPath));
+        assertTrue(WaypointOverlayRenderer.shouldDrawHudAstarPath(visibleEnemyPath));
+        assertFalse(
+                WaypointOverlayRenderer.shouldDrawHudAstarPath(fogHiddenEnemyPath),
+                "Enemy A* path overlay MUST NOT render when enemy unit is hidden by Fog of War");
+    }
+
     private static TasCommand makeMove(int tick, float x, float y) {
         return new TasCommand(
                 tick, 0, 0, null, new long[]{1L}, null, TasWaypoint.move(x, y),

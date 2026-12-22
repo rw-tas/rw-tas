@@ -210,7 +210,7 @@ public final class TasIpcServer {
         if (!mpLocked && anyNeedUnits && engine != null && EngineBridge.isInTasEligibleMatch(engine)) {
             stateWithUnits = new LinkedHashMap<String, Object>(state);
             stateWithUnits.put("units", EngineBridge.captureUnitTelemetry(
-                    engine, runtime.getMovieManager().getUnitTracker(), null, false, 300));
+                    engine, runtime.getMovieManager().getUnitTracker(), null, false, true, 300));
             stateWithUnits.put("teams", EngineBridge.captureTeamTelemetry(engine));
         }
 

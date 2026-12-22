@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.0",
+    [string]$Version = "1.3.0",
     [string]$OutputDir = "",
     [string]$PythonBaseDir = "",
     [switch]$SkipBuild,
@@ -283,7 +283,7 @@ exec python3 -m companion "$@"
     )
     $liteScriptsOut = Join-Path $liteStage "scripts"
     New-Item -ItemType Directory -Path $liteScriptsOut -Force | Out-Null
-    foreach ($shName in @("launch-tas.sh", "launch-tastudio.sh", "run-optimizer.sh", "verify-desync.sh", "import-replay.sh")) {
+    foreach ($shName in @("launch-tas.sh", "launch-tastudio.sh", "run-optimizer.sh", "hunt-seeds.sh", "verify-desync.sh", "import-replay.sh")) {
         $shSrc = Join-Path $repoRoot "scripts\$shName"
         if (Test-Path $shSrc) {
             Copy-Item -LiteralPath $shSrc -Destination (Join-Path $liteScriptsOut $shName) -Force

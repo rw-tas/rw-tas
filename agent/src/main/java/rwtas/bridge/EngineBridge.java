@@ -68,6 +68,55 @@ public final class EngineBridge {
         }
     }
 
+    /** Immutable read-only solved A* path snapshot used by the in-game Slick2D A* path overlay. */
+    public static final class UnitAstarPath {
+        public final long unitId;
+        public final int teamId;
+        public final boolean isPlayerTeam;
+        public final boolean isEnemy;
+        public final boolean selected;
+        public final boolean fogVisible;
+        public final boolean ready;
+        public final float unitX;
+        public final float unitY;
+        private final float[] worldCoords;
+
+        public UnitAstarPath(
+                long unitId,
+                int teamId,
+                boolean isPlayerTeam,
+                boolean isEnemy,
+                boolean selected,
+                boolean fogVisible,
+                boolean ready,
+                float unitX,
+                float unitY,
+                float[] worldCoords) {
+            this.unitId = unitId;
+            this.teamId = teamId;
+            this.isPlayerTeam = isPlayerTeam;
+            this.isEnemy = isEnemy;
+            this.selected = selected;
+            this.fogVisible = fogVisible;
+            this.ready = ready;
+            this.unitX = unitX;
+            this.unitY = unitY;
+            this.worldCoords = worldCoords != null ? worldCoords.clone() : new float[0];
+        }
+
+        public int getNodeCount() {
+            return worldCoords.length / 2;
+        }
+
+        public float getNodeX(int index) {
+            return worldCoords[index * 2];
+        }
+
+        public float getNodeY(int index) {
+            return worldCoords[index * 2 + 1];
+        }
+    }
+
     private EngineBridge() {
     }
 
@@ -644,9 +693,45 @@ public final class EngineBridge {
         return CommandBridge.getSettingsAiDifficulty(engine);
     }
 
+    /** Updates {@code SettingsEngine.aiDifficulty} (and {@code GameSetup} if present) strictly in RAM. */
+    public static void setSettingsAiDifficulty(Object engine, int difficulty) {
+        if (engine == null || !RwHandles.initialized) {
+            return;
+        }
+        try {
+            Object settings = RwHandles.settingsField.get(engine);
+            if (settings != null) {
+                RwHandles.settingsAiDifficultyField.setInt(settings, difficulty);
+            }
+            Object net = RwHandles.netEngineField.get(engine);
+            if (net != null) {
+                Object setup = RwHandles.netGameSetupField.get(net);
+                if (setup != null) {
+                    RwHandles.setupAiDifficultyField.setInt(setup, difficulty);
+                }
+            }
+        } catch (Throwable t) {
+            TasLogger.warn("Failed to set aiDifficulty in memory: " + t);
+        }
+    }
+
+    /** Updates {@code SettingsEngine.aiDifficulty} directly in RAM during {@code loadFromFileSystem}. */
+    public static void setAiDifficultyOnSettings(Object settingsEngine, int difficulty) {
+        if (settingsEngine == null || !ensureInitialized(settingsEngine.getClass().getClassLoader())) {
+            return;
+        }
+        try {
+            RwHandles.settingsAiDifficultyField.setInt(settingsEngine, difficulty);
+            TasLogger.info("Applied aiDifficulty=" + difficulty + " in memory on SettingsEngine.");
+        } catch (Throwable t) {
+            TasLogger.warn("Failed to apply aiDifficulty override on SettingsEngine: " + t);
+        }
+    }
+
     /**
-     * Forces windowed display and disables mouse capture in memory on {@code SettingsEngine}
-     * for silent background workers (never persisted when {@code suppressSettingsSave=true}).
+     * Forces windowed display and disables VSync, mouse capture, and heavy visual shaders
+     * strictly in memory on {@code SettingsEngine} for silent background workers
+     * (never persisted when {@code suppressSettingsSave=true}).
      */
     public static void forceWindowedOnSettings(Object settingsEngine) {
         if (settingsEngine == null || !ensureInitialized(settingsEngine.getClass().getClassLoader())) {
@@ -656,7 +741,17 @@ public final class EngineBridge {
             RwHandles.settingsSlickFullScreenField.setBoolean(settingsEngine, false);
             RwHandles.settingsSlickBorderlessField.setBoolean(settingsEngine, false);
             RwHandles.settingsEnableMouseCaptureField.setBoolean(settingsEngine, false);
-            TasLogger.info("Forced windowed mode in memory for silent worker (slick2dFullScreen=false, slick2dBorderless=false).");
+            RwHandles.settingsRenderVsyncField.setBoolean(settingsEngine, false);
+            RwHandles.settingsRenderSmoothDeltaField.setBoolean(settingsEngine, false);
+            RwHandles.settingsShaderEffectsField.setBoolean(settingsEngine, false);
+            RwHandles.settingsTeamShadersField.setBoolean(settingsEngine, false);
+            RwHandles.settingsRenderExtraShadowsField.setBoolean(settingsEngine, false);
+            RwHandles.settingsRenderFancyWaterField.setBoolean(settingsEngine, false);
+            RwHandles.settingsRenderCloudsField.setBoolean(settingsEngine, false);
+            RwHandles.settingsSoftFogFadingField.setBoolean(settingsEngine, false);
+            RwHandles.settingsRenderAntiAliasField.setBoolean(settingsEngine, false);
+            RwHandles.settingsHighGraphicsField.setBoolean(settingsEngine, false);
+            TasLogger.info("Forced windowed mode and disabled VSync/heavy visual shaders in memory for silent worker.");
         } catch (Throwable t) {
             TasLogger.warn("Failed to apply forceWindowed override on SettingsEngine: " + t);
         }
@@ -721,6 +816,10 @@ public final class EngineBridge {
         return TelemetryBridge.captureTacticalRingUnits(engine);
     }
 
+    public static List<UnitAstarPath> captureUnitAstarPaths(Object engine) {
+        return IntelTelemetryBridge.captureUnitAstarPaths(engine);
+    }
+
     public static List<UnitTrailBuffer.UnitSample> captureUnitTrailSamples(Object engine) {
         return TelemetryBridge.captureUnitTrailSamples(engine);
     }
@@ -739,7 +838,7 @@ public final class EngineBridge {
             Integer teamFilter,
             boolean selectedOnly,
             int limit) {
-        return TelemetryBridge.captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, false, limit);
+        return TelemetryBridge.captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, false, false, limit);
     }
 
     public static List<Map<String, Object>> captureUnitTelemetry(
@@ -749,7 +848,20 @@ public final class EngineBridge {
             boolean selectedOnly,
             boolean excludeTrees,
             int limit) {
-        return TelemetryBridge.captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, excludeTrees, limit);
+        return TelemetryBridge.captureUnitTelemetry(
+                engine, tracker, teamFilter, selectedOnly, excludeTrees, false, limit);
+    }
+
+    public static List<Map<String, Object>> captureUnitTelemetry(
+            Object engine,
+            UnitTracker tracker,
+            Integer teamFilter,
+            boolean selectedOnly,
+            boolean excludeTrees,
+            boolean includeDetails,
+            int limit) {
+        return TelemetryBridge.captureUnitTelemetry(
+                engine, tracker, teamFilter, selectedOnly, excludeTrees, includeDetails, limit);
     }
 
     public static List<Map<String, Object>> captureTeamTelemetry(Object engine) {
@@ -757,6 +869,28 @@ public final class EngineBridge {
     }
 
     public static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim) {
-        return TelemetryBridge.captureMapTelemetry(engine, maxGridDim);
+        return TelemetryBridge.captureMapTelemetry(engine, maxGridDim, false);
+    }
+
+    public static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim, boolean includeIntel) {
+        return TelemetryBridge.captureMapTelemetry(engine, maxGridDim, includeIntel);
+    }
+
+    public static List<Map<String, Object>> captureAiTelemetry(Object engine, Integer teamFilter) {
+        return IntelTelemetryBridge.captureAiTelemetry(engine, teamFilter);
+    }
+
+    public static List<Map<String, Object>> captureProjectileTelemetry(
+            Object engine, Integer teamFilter, int limit) {
+        return IntelTelemetryBridge.captureProjectileTelemetry(engine, teamFilter, limit);
+    }
+
+    public static Map<String, Object> captureTriggerTelemetry(Object engine) {
+        return IntelTelemetryBridge.captureTriggerTelemetry(engine);
+    }
+
+    public static Map<String, Object> captureActionCatalog(
+            Object engine, Long unitIdFilter, String unitTypeFilter, Integer teamFilter) {
+        return IntelTelemetryBridge.captureActionCatalog(engine, unitIdFilter, unitTypeFilter, teamFilter);
     }
 }

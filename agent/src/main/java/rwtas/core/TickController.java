@@ -181,9 +181,11 @@ public final class TickController {
 
         int executed = 0;
         boolean runTurboLoop = false;
+        boolean enteredPaused = false;
         int ticksToRun = 0;
 
         synchronized (this) {
+            enteredPaused = paused;
             if (paused) {
                 if (pendingSteps <= 0) {
                     return 0;
@@ -222,7 +224,7 @@ public final class TickController {
             for (int i = 0; i < cap; i++) {
                 singleTickAction.run();
                 executed++;
-                if (clock.nanoTime() - start >= turboFrameBudgetNanos) {
+                if (isPaused() || clock.nanoTime() - start >= turboFrameBudgetNanos) {
                     break;
                 }
             }
@@ -230,6 +232,9 @@ public final class TickController {
             for (int i = 0; i < ticksToRun; i++) {
                 singleTickAction.run();
                 executed++;
+                if (!enteredPaused && isPaused()) {
+                    break;
+                }
             }
         }
 

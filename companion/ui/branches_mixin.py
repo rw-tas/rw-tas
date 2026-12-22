@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..branches import BranchInfo, BranchManager
 from ..rwtas_client import RwTasClient
-from ..rwtas_format import RwtasMovie, checkpoints_list_to_dict
+from ..rwtas_format import RwtasMovie, checkpoints_dict_to_list, checkpoints_list_to_dict
 from .dialogs import BranchDiffDialog
 
 
@@ -25,6 +25,7 @@ class BranchesMixin:
     latest_state: dict[str, Any]
     movie_commands: list[dict[str, Any]]
     movie_header: dict[str, Any] | None
+    movie_units: list[dict[str, Any]]
     movie_checkpoints: dict[str, str]
     offline_movie: RwtasMovie | None
     branch_manager: BranchManager
@@ -62,12 +63,14 @@ class BranchesMixin:
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
         ttk.Button(bar, text="Compare / Diff...", command=self._open_branch_diff_dialog).pack(side="left", padx=2)
         ttk.Button(bar, text="Refresh", command=self._refresh_branches).pack(side="left", padx=2)
-        ttk.Label(bar, text="Map:").pack(side="right", padx=(6, 2))
+        map_frm = ttk.Frame(bar)
+        map_frm.pack(side="right")
+        ttk.Label(map_frm, text="Map:").pack(side="left", padx=(6, 4))
         self.var_branch_map_filter = tk.StringVar(self.root, value="(All Maps)")
         self.cb_branch_map = ttk.Combobox(
-            bar, textvariable=self.var_branch_map_filter, values=["(All Maps)"], state="readonly", width=34
+            map_frm, textvariable=self.var_branch_map_filter, values=["(All Maps)"], state="readonly", width=34
         )
-        self.cb_branch_map.pack(side="right")
+        self.cb_branch_map.pack(side="left")
         self.cb_branch_map.bind("<<ComboboxSelected>>", lambda _e: self._refresh_branches(preserve_filter=True))
 
         cols = ("name", "map", "tick", "igt", "cmds", "rr", "sha", "saved", "notes")
@@ -172,10 +175,13 @@ class BranchesMixin:
                         raise RuntimeError("No active .rwtas movie to save as a branch")
                     st = cli.get_state()
                     h = cli.capture_hash() if st.get("inMatch") else {}
+                    raw_cps = mv.get("checkpoints")
+                    cp_records = checkpoints_dict_to_list(checkpoints_list_to_dict(raw_cps))
                     movie = RwtasMovie(
                         header=dict(mv["header"]),
-                        units=list(mv.get("units") or []),
-                        commands=list(mv.get("commands") or []),
+                        units=copy.deepcopy(list(mv.get("units") or [])),
+                        commands=copy.deepcopy(list(mv.get("commands") or [])),
+                        checkpoints=cp_records,
                     )
                     info = self.branch_manager.save_branch(
                         name=name,
@@ -192,11 +198,19 @@ class BranchesMixin:
 
             threading.Thread(target=worker, daemon=True).start()
         elif self.offline_movie is not None:
+            offline_copy = RwtasMovie(
+                header=copy.deepcopy(self.offline_movie.header),
+                units=copy.deepcopy(self.offline_movie.units or self.movie_units),
+                commands=copy.deepcopy(self.movie_commands if self.movie_commands else self.offline_movie.commands),
+                checkpoints=copy.deepcopy(
+                    self.offline_movie.checkpoints or checkpoints_dict_to_list(self.movie_checkpoints)
+                ),
+            )
             info = self.branch_manager.save_branch(
                 name=name,
                 map_name=map_name,
-                movie=self.offline_movie,
-                tick=int(self.offline_movie.header.get("totalTicks", 0)),
+                movie=offline_copy,
+                tick=int(offline_copy.header.get("totalTicks", 0)),
                 notes=notes,
             )
             self._refresh_branches()
@@ -228,6 +242,7 @@ class BranchesMixin:
         else:
             self.offline_movie = self.branch_manager.load_branch_movie(br)
             self.movie_header = self.offline_movie.header
+            self.movie_units = copy.deepcopy(list(self.offline_movie.units))
             self.movie_commands = list(self.offline_movie.commands)
             self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
             self._refresh_command_table()

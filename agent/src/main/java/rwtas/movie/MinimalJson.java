@@ -157,6 +157,11 @@ public final class MinimalJson {
         return v instanceof Number ? ((Number) v).longValue() : defaultValue;
     }
 
+    public static Long getNullableLong(Map<String, Object> m, String key) {
+        Object v = m.get(key);
+        return v instanceof Number ? Long.valueOf(((Number) v).longValue()) : null;
+    }
+
     public static float getFloat(Map<String, Object> m, String key, float defaultValue) {
         Object v = m.get(key);
         if (v instanceof Number) {

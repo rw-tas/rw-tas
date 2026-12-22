@@ -698,11 +698,18 @@ final class TasIpcDispatcher {
             Integer team = MinimalJson.getNullableInt(params, "team");
             boolean selectedOnly = MinimalJson.getBoolean(params, "selectedOnly", false);
             boolean excludeTrees = MinimalJson.getBoolean(params, "excludeTrees", false);
+            boolean includeDetails = MinimalJson.getBoolean(params, "includeDetails", false);
             int limit = MinimalJson.getInt(params, "limit", 500);
             Map<String, Object> res = new LinkedHashMap<String, Object>();
             res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
             res.put("units", EngineBridge.captureUnitTelemetry(
-                    engine, runtime.getMovieManager().getUnitTracker(), team, selectedOnly, excludeTrees, limit));
+                    engine,
+                    runtime.getMovieManager().getUnitTracker(),
+                    team,
+                    selectedOnly,
+                    excludeTrees,
+                    includeDetails,
+                    limit));
             return res;
         }
         if ("memory.teams".equals(method)) {
@@ -715,8 +722,44 @@ final class TasIpcDispatcher {
         if ("memory.map".equals(method)) {
             requireInMatch(inMatch);
             int maxDim = MinimalJson.getInt(params, "maxGridDim", 96);
-            Map<String, Object> res = EngineBridge.captureMapTelemetry(engine, maxDim);
+            boolean includeIntel = MinimalJson.getBoolean(params, "includeIntel", false);
+            Map<String, Object> res = EngineBridge.captureMapTelemetry(engine, maxDim, includeIntel);
             res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
+            return res;
+        }
+        if ("memory.ai".equals(method)) {
+            requireInMatch(inMatch);
+            Integer team = MinimalJson.getNullableInt(params, "team");
+            Map<String, Object> res = new LinkedHashMap<String, Object>();
+            res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
+            res.put("aiTeams", EngineBridge.captureAiTelemetry(engine, team));
+            return res;
+        }
+        if ("memory.projectiles".equals(method)) {
+            requireInMatch(inMatch);
+            Integer team = MinimalJson.getNullableInt(params, "team");
+            int limit = MinimalJson.getInt(params, "limit", 500);
+            Map<String, Object> res = new LinkedHashMap<String, Object>();
+            res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
+            res.put("projectiles", EngineBridge.captureProjectileTelemetry(engine, team, limit));
+            return res;
+        }
+        if ("memory.triggers".equals(method)) {
+            requireInMatch(inMatch);
+            Map<String, Object> trigData = EngineBridge.captureTriggerTelemetry(engine);
+            Map<String, Object> res = new LinkedHashMap<String, Object>();
+            res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
+            res.putAll(trigData);
+            return res;
+        }
+        if ("memory.actions".equals(method)) {
+            requireInMatch(inMatch);
+            Long unitId = MinimalJson.getNullableLong(params, "unitId");
+            String unitType = MinimalJson.getString(params, "unitType", null);
+            Integer team = MinimalJson.getNullableInt(params, "team");
+            Map<String, Object> res = new LinkedHashMap<String, Object>();
+            res.put("tick", Integer.valueOf(EngineBridge.getTick(engine)));
+            res.put("unitTypes", EngineBridge.captureActionCatalog(engine, unitId, unitType, team));
             return res;
         }
         if ("memory.trails".equals(method)) {
@@ -1038,6 +1081,9 @@ final class TasIpcDispatcher {
             if (params != null && params.containsKey("ringScope")) {
                 hud.setRingScope(MinimalJson.getString(params, "ringScope", "selected"));
             }
+            if (params != null && params.containsKey("astarPaths")) {
+                hud.setAstarPathsEnabled(MinimalJson.getBoolean(params, "astarPaths", false));
+            }
             Map<String, Object> out = buildOverlayConfigMap(hud);
             out.put("ok", Boolean.TRUE);
             return out;
@@ -1052,6 +1098,7 @@ final class TasIpcDispatcher {
         out.put("attackRangeRings", Boolean.valueOf(hud.isAttackRangeRingsEnabled()));
         out.put("sightRangeRings", Boolean.valueOf(hud.isSightRangeRingsEnabled()));
         out.put("ringScope", hud.getRingScope());
+        out.put("astarPaths", Boolean.valueOf(hud.isAstarPathsEnabled()));
         return out;
     }
 

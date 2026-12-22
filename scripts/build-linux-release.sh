@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 OUTPUT_DIR="${REPO_ROOT}/dist"
 AGENT_JAR=""
 SKIP_BUILD=0
@@ -14,7 +14,7 @@ SKIP_BUILD=0
 usage() {
     cat <<'EOF'
 Usage: ./scripts/build-linux-release.sh [options]
-  --version <ver>       Release version without leading v (default: 1.2.0)
+  --version <ver>       Release version without leading v (default: 1.3.0)
   --output-dir <dir>    Output directory (default: dist)
   --agent-jar <path>    Path to shaded rw-tas-agent.jar (optional)
   --skip-build          Skip './gradlew :agent:shadowJar'
@@ -93,7 +93,7 @@ for pub_doc in OPTIMIZER.md ARCHITECTURE.md; do
     fi
 done
 
-for sh_script in launch-tas.sh launch-tastudio.sh run-optimizer.sh verify-desync.sh import-replay.sh; do
+for sh_script in launch-tas.sh launch-tastudio.sh run-optimizer.sh hunt-seeds.sh verify-desync.sh import-replay.sh; do
     if [[ -f "${REPO_ROOT}/scripts/${sh_script}" ]]; then
         cp "${REPO_ROOT}/scripts/${sh_script}" "${STAGE_DIR}/scripts/${sh_script}"
         chmod 755 "${STAGE_DIR}/scripts/${sh_script}"

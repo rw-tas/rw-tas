@@ -149,11 +149,15 @@ class UserPreferences:
     minimap_show_trails: bool = False
     minimap_show_hotspots: bool = True
     minimap_trail_scope: str = "selected"
+    minimap_show_resources: bool = True
+    minimap_show_ai_targets: bool = False
+    minimap_show_astar_paths: bool = False
     hud_waypoint_overlay: bool = False
     hud_overlay_lookahead_ticks: int = 300
     hud_attack_range_rings: bool = False
     hud_sight_range_rings: bool = False
     hud_ring_scope: str = "selected"
+    hud_astar_paths: bool = False
     hotkey_preset: str = "US"
     hotkeys: dict[str, str] = field(default_factory=lambda: default_hotkeys_for_preset("US"))
 
@@ -199,11 +203,15 @@ class UserPreferences:
             minimap_show_trails=bool(self.minimap_show_trails),
             minimap_show_hotspots=bool(self.minimap_show_hotspots),
             minimap_trail_scope=normalize_trail_scope(self.minimap_trail_scope),
+            minimap_show_resources=bool(self.minimap_show_resources),
+            minimap_show_ai_targets=bool(self.minimap_show_ai_targets),
+            minimap_show_astar_paths=bool(self.minimap_show_astar_paths),
             hud_waypoint_overlay=bool(self.hud_waypoint_overlay),
             hud_overlay_lookahead_ticks=lookahead,
             hud_attack_range_rings=bool(self.hud_attack_range_rings),
             hud_sight_range_rings=bool(self.hud_sight_range_rings),
             hud_ring_scope=normalize_ring_scope(self.hud_ring_scope),
+            hud_astar_paths=bool(self.hud_astar_paths),
             hotkey_preset=preset,
             hotkeys=merged_keys,
         )
@@ -245,11 +253,15 @@ class UserPreferences:
             minimap_show_trails=bool(data.get("minimap_show_trails", False)),
             minimap_show_hotspots=bool(data.get("minimap_show_hotspots", True)),
             minimap_trail_scope=normalize_trail_scope(str(data.get("minimap_trail_scope", "selected"))),
+            minimap_show_resources=bool(data.get("minimap_show_resources", True)),
+            minimap_show_ai_targets=bool(data.get("minimap_show_ai_targets", False)),
+            minimap_show_astar_paths=bool(data.get("minimap_show_astar_paths", False)),
             hud_waypoint_overlay=bool(data.get("hud_waypoint_overlay", False)),
             hud_overlay_lookahead_ticks=int(data.get("hud_overlay_lookahead_ticks", 300)),
             hud_attack_range_rings=bool(data.get("hud_attack_range_rings", False)),
             hud_sight_range_rings=bool(data.get("hud_sight_range_rings", False)),
             hud_ring_scope=normalize_ring_scope(str(data.get("hud_ring_scope", "selected"))),
+            hud_astar_paths=bool(data.get("hud_astar_paths", False)),
             hotkey_preset=preset,
             hotkeys=hotkeys,
         ).normalized()

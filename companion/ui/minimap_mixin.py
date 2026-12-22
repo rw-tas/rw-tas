@@ -110,6 +110,7 @@ class MinimapMixin:
     last_units: list[dict[str, Any]]
     last_map_data: dict[str, Any]
     last_trails_data: dict[str, Any]
+    last_ai_data: dict[str, Any]
     script_ide: TasScriptIdeFrame
     var_auto_resync: tk.BooleanVar
     var_toast: tk.StringVar
@@ -130,8 +131,14 @@ class MinimapMixin:
     var_mm_show_trails: tk.BooleanVar
     var_mm_show_hotspots: tk.BooleanVar
     var_mm_trail_scope: tk.StringVar
+    var_mm_show_resources: tk.BooleanVar
+    var_mm_show_ai_targets: tk.BooleanVar
+    var_mm_show_astar_paths: tk.BooleanVar
+    var_mm_fog_info: tk.StringVar
     var_mm_status: tk.StringVar
 
+    _mm_cached_map_path: str
+    _mm_cached_map_intel: bool
     _mm_zoom: float
     _mm_pan_x: float
     _mm_pan_y: float
@@ -170,6 +177,9 @@ class MinimapMixin:
     def _init_minimap_state(self) -> None:
         self.last_map_data = {}
         self.last_trails_data = {}
+        self.last_ai_data = {}
+        self._mm_cached_map_path = ""
+        self._mm_cached_map_intel = False
         prefs = self.user_prefs if hasattr(self, "user_prefs") else None
         self.var_mm_show_terrain = tk.BooleanVar(self.root, value=True)
         self.var_mm_show_camera = tk.BooleanVar(self.root, value=True)
@@ -195,6 +205,16 @@ class MinimapMixin:
         )
         init_trail_scope = normalize_trail_scope(prefs.minimap_trail_scope if prefs is not None else "selected")
         self.var_mm_trail_scope = tk.StringVar(self.root, value=TRAIL_SCOPE_TO_LABEL[init_trail_scope])
+        self.var_mm_show_resources = tk.BooleanVar(
+            self.root, value=bool(prefs.minimap_show_resources) if prefs is not None else True
+        )
+        self.var_mm_show_ai_targets = tk.BooleanVar(
+            self.root, value=bool(prefs.minimap_show_ai_targets) if prefs is not None else False
+        )
+        self.var_mm_show_astar_paths = tk.BooleanVar(
+            self.root, value=bool(prefs.minimap_show_astar_paths) if prefs is not None else False
+        )
+        self.var_mm_fog_info = tk.StringVar(self.root, value="")
         self.var_mm_status = tk.StringVar(
             self.root, value="Minimap ready — connect to RW or load a .rwtas to inspect & drag waypoints."
         )
@@ -216,9 +236,12 @@ class MinimapMixin:
 
         bar = ttk.Frame(self.minimap_tab)
         bar.pack(fill="x", pady=(0, 5))
-        ttk.Button(bar, text="Refresh Map & Units", style="Accent.TButton", command=self._refresh_minimap_now).pack(
-            side="left", padx=(0, 4)
-        )
+        ttk.Button(
+            bar,
+            text="Refresh Map & Units",
+            style="Accent.TButton",
+            command=lambda: self._refresh_minimap_now(force_map=True),
+        ).pack(side="left", padx=(0, 4))
         ttk.Button(bar, text="Fit Map", command=self._minimap_fit).pack(side="left", padx=2)
         ttk.Button(bar, text="Zoom +", width=7, command=lambda: self._minimap_zoom_by(1.35)).pack(side="left", padx=2)
         ttk.Button(bar, text="Zoom -", width=7, command=lambda: self._minimap_zoom_by(1.0 / 1.35)).pack(
@@ -286,6 +309,31 @@ class MinimapMixin:
         cb_trail_scope.pack(side="left", padx=(0, 6))
         cb_trail_scope.bind("<<ComboboxSelected>>", lambda _e: self._on_minimap_trail_changed())
         ttk.Button(bar2, text="Clear Trails", command=self._clear_minimap_trails).pack(side="left", padx=2)
+
+        bar3 = ttk.Frame(self.minimap_tab)
+        bar3.pack(fill="x", pady=(0, 5))
+        ttk.Label(bar3, text="Intel Layers:", foreground="#88c0d0").pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(
+            bar3,
+            text="Resource Pools",
+            variable=self.var_mm_show_resources,
+            command=self._on_minimap_intel_toggle,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(
+            bar3,
+            text="AI Attack Targets",
+            variable=self.var_mm_show_ai_targets,
+            command=self._on_minimap_intel_toggle,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(
+            bar3,
+            text="Selected Unit A* Paths",
+            variable=self.var_mm_show_astar_paths,
+            command=self._on_minimap_intel_toggle,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Label(bar3, textvariable=self.var_mm_fog_info, font=("Consolas", 8), foreground="#81a1c1").pack(
+            side="right"
+        )
 
         self.minimap_canvas = tk.Canvas(
             self.minimap_tab,
@@ -355,6 +403,19 @@ class MinimapMixin:
             self._save_current_preferences()
         self._refresh_minimap_now()
 
+    def _on_minimap_intel_toggle(self) -> None:
+        if hasattr(self, "_save_current_preferences"):
+            self._save_current_preferences()
+        self._refresh_minimap_now()
+
+    def _invalidate_minimap_map_cache(self) -> None:
+        """Clears cached static terrain/resource intel on level change or disconnect."""
+        self._mm_cached_map_path = ""
+        self._mm_cached_map_intel = False
+        self.last_map_data = {}
+        if hasattr(self, "var_mm_fog_info"):
+            self.var_mm_fog_info.set("")
+
     def _is_minimap_unit_visible(self, unit: dict[str, Any], player_team: int) -> bool:
         if bool(self.var_mm_hide_trees.get()):
             if bool(unit.get("isTree")) or str(unit.get("type", "")).strip().lower() == "tree":
@@ -366,22 +427,34 @@ class MinimapMixin:
             return False
         return True
 
-    def _refresh_minimap_now(self) -> None:
+    def _needs_static_map_fetch(self, cur_map_path: str, force_map: bool) -> bool:
+        if force_map or not self.last_map_data or not self._mm_cached_map_intel:
+            return True
+        if cur_map_path and cur_map_path != self._mm_cached_map_path:
+            return True
+        return False
+
+    def _refresh_minimap_now(self, force_map: bool = False) -> None:
         cli = self.client
         if cli is None or not cli.connected or not self.latest_state.get("inMatch"):
             self._redraw_minimap()
             return
+        cur_map_path = str(self.latest_state.get("mapPath") or self.latest_state.get("mapName") or "")
+        need_map = self._needs_static_map_fetch(cur_map_path, force_map)
         exclude_trees = bool(self.var_mm_hide_trees.get())
         want_trails = bool(self.var_mm_show_trails.get()) or bool(self.var_mm_show_hotspots.get())
         trail_scope = self._minimap_trail_scope_key()
         include_events = bool(self.var_mm_show_hotspots.get())
+        want_ai = bool(self.var_mm_show_ai_targets.get())
+        want_astar = bool(self.var_mm_show_astar_paths.get())
 
         def worker() -> None:
             try:
-                m_res = cli.get_map()
-                u_res = cli.get_units(limit=800, exclude_trees=exclude_trees)
+                if need_map:
+                    m_res = cli.get_map(include_intel=True)
+                    self._ui_queue.put(("map_data", m_res))
+                u_res = cli.get_units(limit=800, exclude_trees=exclude_trees, include_details=want_astar)
                 t_res = cli.get_teams()
-                self._ui_queue.put(("map_data", m_res))
                 self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
                 if want_trails:
                     tr_res = cli.get_trails(
@@ -391,6 +464,9 @@ class MinimapMixin:
                         include_events=include_events,
                     )
                     self._ui_queue.put(("trails_data", tr_res))
+                if want_ai:
+                    ai_res = cli.get_ai()
+                    self._ui_queue.put(("ai_data", ai_res))
             except Exception:
                 pass
 
@@ -398,7 +474,19 @@ class MinimapMixin:
 
     def _handle_ui_map_data(self, payload: Any) -> None:
         if isinstance(payload, dict):
-            self.last_map_data = payload
+            self.last_map_data = dict(payload)
+            self._mm_cached_map_intel = True
+            mp = str(payload.get("mapPath") or payload.get("mapName") or self.latest_state.get("mapPath") or "")
+            if mp:
+                self._mm_cached_map_path = mp
+            fog = payload.get("fog")
+            if isinstance(fog, dict) and hasattr(self, "var_mm_fog_info"):
+                if fog.get("enabled"):
+                    exp_pct = float(fog.get("exploredRatio", 0.0) or 0.0) * 100.0
+                    vis_pct = float(fog.get("visibleRatio", 0.0) or 0.0) * 100.0
+                    self.var_mm_fog_info.set(f"FoW: {exp_pct:.0f}% explored / {vis_pct:.0f}% visible")
+                else:
+                    self.var_mm_fog_info.set("FoW: Off")
             self._redraw_minimap()
 
     def _handle_ui_trails_data(self, payload: Any) -> None:
@@ -660,13 +748,25 @@ class MinimapMixin:
         if bool(self.var_mm_show_terrain.get()):
             self._draw_terrain_cells(c, ox, oy, world_w, world_h, scale)
 
+        # 1b. Static mass resource pools (from memory.map includeIntel=true)
+        if bool(self.var_mm_show_resources.get()):
+            self._draw_minimap_resources(c, ox, oy, scale)
+
         # 2. Tactical Attack Range & Sight Range Rings (drawn under live units)
         if bool(self.var_mm_attack_rings.get()) or bool(self.var_mm_sight_rings.get()):
             self._draw_minimap_rings(c, ox, oy, scale)
 
+        # 2b. AI Brain base zones & attack/transport targets
+        if bool(self.var_mm_show_ai_targets.get()):
+            self._draw_minimap_ai_targets(c, ox, oy, scale)
+
         # 3. Unit Trajectory Polylines & Combat/Kill Hotspots
         if bool(self.var_mm_show_trails.get()) or bool(self.var_mm_show_hotspots.get()):
             self._draw_minimap_trails(c, ox, oy, scale)
+
+        # 3b. Selected Unit solved A* paths
+        if bool(self.var_mm_show_astar_paths.get()):
+            self._draw_minimap_astar_paths(c, ox, oy, scale)
 
         # 4. Live units
         unit_pos_by_id = self._draw_minimap_units(c, ox, oy, scale)
@@ -681,6 +781,136 @@ class MinimapMixin:
         # 7. Hover tick tooltip pill (for trails & combat hotspots)
         if self._mm_hover_tooltip is not None:
             self._draw_minimap_tooltip(c, self._mm_hover_tooltip)
+
+    def _draw_minimap_resources(self, c: tk.Canvas, ox: float, oy: float, scale: float) -> None:
+        pools = self.last_map_data.get("resourcePools")
+        if not isinstance(pools, list):
+            return
+        r = max(3.0, min(6.0, 3.8 * math.sqrt(self._mm_zoom)))
+        for pool in pools:
+            if not isinstance(pool, dict):
+                continue
+            wx = float(pool.get("x", 0.0) or 0.0)
+            wy = float(pool.get("y", 0.0) or 0.0)
+            px = ox + wx * scale
+            py = oy + wy * scale
+            c.create_polygon(
+                px, py - r, px + r, py, px, py + r, px - r, py,
+                fill="#2ecc71",
+                outline="#10141b",
+                width=1,
+            )
+            tx = pool.get("tileX", "?")
+            ty = pool.get("tileY", "?")
+            self._mm_trail_hitboxes.append((px, py, f"Resource Pool tile({tx},{ty}) ({wx:.0f},{wy:.0f})"))
+
+    def _draw_ai_base_zones(self, c: tk.Canvas, ox: float, oy: float, scale: float, team_id: int, zones: list[Any]) -> None:
+        for zone in zones:
+            if not isinstance(zone, dict):
+                continue
+            zx = ox + float(zone.get("x", 0.0) or 0.0) * scale
+            zy = oy + float(zone.get("y", 0.0) or 0.0) * scale
+            zr = max(6.0, float(zone.get("radius", 0.0) or 0.0) * scale)
+            under_atk = bool(zone.get("underAttack", False))
+            col = "#ff5555" if under_atk else "#d08770"
+            c.create_oval(zx - zr, zy - zr, zx + zr, zy + zr, outline=col, width=1.4, dash=(4, 3))
+            zid = zone.get("zoneId", "?")
+            state = str(zone.get("state", ""))
+            tag = f"AI T{team_id} Base#{zid}" + (" [UNDER ATK]" if under_atk else (f" [{state}]" if state else ""))
+            c.create_text(zx, zy - zr - 4, anchor="s", text=f"B{zid}", fill=col, font=("Consolas", 7, "bold"))
+            self._mm_trail_hitboxes.append((zx, zy, tag))
+
+    def _draw_ai_attack_groups(
+        self, c: tk.Canvas, ox: float, oy: float, scale: float, team_id: int, groups: list[Any]
+    ) -> None:
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            gx = ox + float(grp.get("x", 0.0) or 0.0) * scale
+            gy = oy + float(grp.get("y", 0.0) or 0.0) * scale
+            tx_w = float(grp.get("targetX", 0.0) or 0.0)
+            ty_w = float(grp.get("targetY", 0.0) or 0.0)
+            attacking = bool(grp.get("attacking", False))
+            col = "#ff6b6b" if attacking else "#ebcb8b"
+            cnt = int(grp.get("memberCount", 0) or 0)
+            status = "ATTACK" if attacking else ("STAGE" if grp.get("staging") else "IDLE")
+            c.create_oval(gx - 4, gy - 4, gx + 4, gy + 4, outline=col, width=1.5)
+            if tx_w > 0.0 or ty_w > 0.0:
+                tx = ox + tx_w * scale
+                ty = oy + ty_w * scale
+                c.create_line(gx, gy, tx, ty, fill=col, width=1.8, dash=(5, 3), arrow=tk.LAST)
+                cr = 5.0
+                c.create_line(tx - cr, ty, tx + cr, ty, fill=col, width=1.5)
+                c.create_line(tx, ty - cr, tx, ty + cr, fill=col, width=1.5)
+                c.create_text(
+                    tx + 6, ty - 4, anchor="w", text=f"T{team_id}:{status}({cnt})", fill=col, font=("Consolas", 7, "bold")
+                )
+                label = f"AI T{team_id} AttackGroup#{grp.get('zoneId', '?')} {status} ({cnt}u) -> ({tx_w:.0f},{ty_w:.0f})"
+                self._mm_trail_hitboxes.append((tx, ty, label))
+
+    def _draw_ai_transport_groups(
+        self, c: tk.Canvas, ox: float, oy: float, scale: float, team_id: int, groups: list[Any]
+    ) -> None:
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            tx_w = float(grp.get("targetX", 0.0) or 0.0)
+            ty_w = float(grp.get("targetY", 0.0) or 0.0)
+            if tx_w <= 0.0 and ty_w <= 0.0:
+                continue
+            gx = ox + float(grp.get("x", 0.0) or 0.0) * scale
+            gy = oy + float(grp.get("y", 0.0) or 0.0) * scale
+            tx = ox + tx_w * scale
+            ty = oy + ty_w * scale
+            col = "#b48ead"
+            cnt = int(grp.get("memberCount", 0) or 0)
+            c.create_line(gx, gy, tx, ty, fill=col, width=1.5, dash=(3, 3), arrow=tk.LAST)
+            c.create_text(tx + 5, ty, anchor="w", text=f"TR({cnt})", fill=col, font=("Consolas", 7, "bold"))
+            self._mm_trail_hitboxes.append(
+                (tx, ty, f"AI T{team_id} Transport#{grp.get('zoneId', '?')} ({cnt}u) -> ({tx_w:.0f},{ty_w:.0f})")
+            )
+
+    def _draw_minimap_ai_targets(self, c: tk.Canvas, ox: float, oy: float, scale: float) -> None:
+        data = self.last_ai_data
+        if not isinstance(data, dict):
+            return
+        for ai_team in data.get("aiTeams") or []:
+            if not isinstance(ai_team, dict):
+                continue
+            team_id = int(ai_team.get("teamId", -1))
+            self._draw_ai_base_zones(c, ox, oy, scale, team_id, ai_team.get("baseZones") or [])
+            self._draw_ai_attack_groups(c, ox, oy, scale, team_id, ai_team.get("attackGroups") or [])
+            self._draw_ai_transport_groups(c, ox, oy, scale, team_id, ai_team.get("transportGroups") or [])
+
+    def _draw_minimap_astar_paths(self, c: tk.Canvas, ox: float, oy: float, scale: float) -> None:
+        player_team = int(self.latest_state.get("playerTeamId", 0))
+        for u in self.last_units:
+            if not u.get("selected") or not self._is_minimap_unit_visible(u, player_team):
+                continue
+            path = u.get("path")
+            if not isinstance(path, dict):
+                continue
+            nodes = path.get("nodes") or []
+            if not nodes:
+                continue
+            ux = ox + float(u.get("x", 0.0) or 0.0) * scale
+            uy = oy + float(u.get("y", 0.0) or 0.0) * scale
+            coords: list[float] = [ux, uy]
+            for pt in nodes:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    coords.extend((ox + float(pt[0]) * scale, oy + float(pt[1]) * scale))
+            if len(coords) < 4:
+                continue
+            team = int(u.get("team", -1))
+            col = "#50fa7b" if team == player_team else "#ff79c6"
+            ready = bool(path.get("ready", True))
+            if ready:
+                c.create_line(*coords, fill=col, width=1.8, arrow=tk.LAST)
+            else:
+                c.create_line(*coords, fill=col, width=1.6, dash=(4, 3), arrow=tk.LAST)
+            for idx in range(2, len(coords) - 2, 2):
+                nx, ny = coords[idx], coords[idx + 1]
+                c.create_oval(nx - 1.5, ny - 1.5, nx + 1.5, ny + 1.5, fill=col, outline="")
 
     def _draw_minimap_rings(self, c: tk.Canvas, ox: float, oy: float, scale: float) -> None:
         player_team = int(self.latest_state.get("playerTeamId", 0))
@@ -819,7 +1049,9 @@ class MinimapMixin:
         return unit_pos_by_id
 
     def _draw_minimap_camera(self, c: tk.Canvas, ox: float, oy: float, scale: float) -> None:
-        cam = self.last_map_data.get("camera")
+        cam = self.latest_state.get("camera")
+        if not isinstance(cam, dict):
+            cam = self.last_map_data.get("camera")
         if not isinstance(cam, dict):
             return
         vw = float(cam.get("viewWorldW") or 0.0)

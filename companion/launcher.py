@@ -415,6 +415,7 @@ def build_launch_command(
 
     argv.extend(
         [
+            "-XX:+DisableExplicitGC",
             "-Dfile.encoding=UTF-8",
             f"-Djava.library.path={lib_path}",
             f"-javaagent:{jar}",

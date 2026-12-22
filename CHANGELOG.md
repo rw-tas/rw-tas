@@ -5,6 +5,46 @@ All notable changes to **RW-TAS** are documented in this file.
 
 ---
 
+## [1.3.0] — 2026-12-21
+
+### Hidden RW Engine Intel (Strictly Read-Only & Multiplayer-Locked)
+- **New Read-Only IPC Telemetry Namespaces (`IntelTelemetryBridge`, `TasIpcDispatcher`, `companion/rwtas_client.py`):**
+  - `memory.ai`: exposes enemy & allied AI `AIBaseZone`s (position, radius, state, under-attack timer, build delay, target building & unaffordable price, builders/idle builders), `AIAttackGroup`s (staging/attacking state, member unit IDs, desired size, wait/stage timers, target unit/pos, movement type), and `AITransportGroup`s.
+  - `memory.projectiles`: exposes active in-flight projectiles (3D world position/velocity, source/target unit IDs, direct/area damage, splash radius, homing flag, remaining life).
+  - `memory.triggers`: exposes map triggers (id, name, type, team, activated/repeat flags, warmup/delay/timer ms, text) and Survival wave counters/timers using zero-mutation locale reading.
+  - `memory.actions`: exposes the read-only live unit action catalog per unit type (action ID, title, description, credit cost, build speed, build time in ticks, queue flag, build unit type).
+  - **Extended `memory.units` (`includeDetails=true`, opt-in so default polling stays lean):** adds altitude (`z`), facing angle, velocity (`vx`, `vy`), all turrets (`angle`, `reload`, `warmup`), factory production queue/active progress/rally point, active unit waypoint queue, and in-flight solved A\* path nodes with remaining lockstep delay.
+  - **Extended `memory.map` (`includeIntel=true`, opt-in):** adds mass resource pool world/tile coordinates and player fog-of-war exploration/visibility summary (`exploredTiles`, `visibleTiles`, `exploredRatio`, `visibleRatio`).
+  - All new `memory.*` RPCs execute strictly on the main Slick2D tick boundary, require an active singleplayer match (`-32001`), and reject multiplayer sessions with `-32010`.
+- **TAStudio Intel Views, Level-Cached Minimap Layers & Fog-of-War-Safe HUD A\* Overlay:**
+  - Added read-only **AI Brain**, **Factory Queues**, and **Triggers** sub-views in **Live Memory Watch** (with lean conditional polling plus preserved scroll position and selection across 350 ms updates).
+  - Cached static `memory.map(includeIntel=true)` terrain/resource grids per level instead of re-polling terrain every 350 ms, and added toggleable **Resource Pools**, **AI Attack Targets**, and **Selected Unit A\* Paths** layers on the 2D **Tactical Minimap** (persisted in `rwtas-preferences.json`).
+  - Added an optional read-only **A\* Paths (HUD, FoW-safe)** overlay toggle (`overlay.getConfig` / `overlay.setConfig` `astarPaths`, **Prefs / Keys...**, `WaypointOverlayRenderer`) that strictly enforces Fog of War on enemy paths and is hard-disabled in multiplayer.
+
+### Closed-Loop Reactive Scripting Compiler & Policy Optimizer
+- **Live-Stepping `TasScriptContext` & Deterministic `.rwtas` Compilation (`companion/scripting.py`):**
+  - Added reactive simulation stepping and event waits (`ctx.step`, `ctx.advance_until`, `ctx.wait_for_credits`, `ctx.wait_for_spawn`), per-tick cached read-only intel getters (`ctx.teams`, `ctx.team_info`, `ctx.map`, `ctx.ai`, `ctx.projectiles`, `ctx.triggers`, `ctx.actions`, `ctx.movie_commands`, `ctx.units(..., include_details=...)`), and missing RW command verbs & flags (`guard`, `follow`, `load_into`, `load_up`, `attack_mode`, `cancel_action`, and `replace=True`).
+  - Added `run_reactive_compile_source` to execute reactive scripts live against RW-TAS and compile emitted orders into a standard deterministic `.rwtas` timeline (100% vanilla `.replay` exportable and Undo-wired in TAStudio).
+  - Hardened the two-layer sandbox: statically and at runtime blocks `str.format` / `str.format_map`, injects a deterministic seeded `random` instance/module proxy into scripts, and enforces configurable live-stepping tick/step/wall-clock limits with immediate **Stop** cancellation.
+- **Closed-Loop Policy Optimizer (`run(params, ctx)` + `prune_if(m)`) & Parallel Script IDE:**
+  - Extended `companion/scripting.py`, `companion/optimizer.py`, and `companion/parallel_optimizer.py` to support closed-loop `def run(params, ctx):` policies alongside open-loop `def build(params, ctx):`, optional early-abort `def prune_if(m) -> bool:` predicates, and parallel multi-worker script execution.
+  - Upgraded the TAStudio **Python Scripting & Macros** IDE (`companion/script_ide.py`) with 4-mode auto-detection (`[Macro]`, `[Reactive Macro]`, `[Optimizer]`, `[Optimizer (Closed-Loop)]`), live **Compile Reactive -> .rwtas**, a **`Workers:`** selector (`1`–`8`), **Save Best as Branch**, updated autocomplete/calltips/templates, and persistent `last_script_dir`.
+
+### Parallel Seed Hunter (Deterministic AI & RNG Manipulation)
+- **Engine & CLI (`companion/seed_hunter.py`, `scripts/hunt-seeds.ps1`, `scripts/hunt-seeds.sh`):**
+  - Holds a fixed `.rwtas` opening (or optional closed-loop reactive script) constant and sweeps candidate `initialSeed` values (`start..end`, explicit lists, or `random:N`) across `1..8` parallel silent workers via `ParallelWorkerPool`.
+  - Built-in objectives (`victory_igt`, `combat_advantage`, `economy`, and `ai_weakness` powered by `memory.ai`) plus custom `score(m)` callables and JSON report export.
+- **TAStudio Seed Hunter Tab (`companion/ui/seed_hunter_mixin.py`):**
+  - Added the **Seed Hunter** tab with seed-spec input, objective/Auto-Cutoff/Max-Ticks/Timeout/Workers controls, live ranked results table (`Seed`, `Score`, `Outcome/Tick`, `Credits`, `Army P/E`, `AI Summary`), Start/Stop, JSON report export, cross-seed Undo-wired **Apply Seed to Timeline**, and **Save Seed as Branch**.
+
+### Stage 0 Correctness & Worker Throughput Fixes
+- **Exact-Tick Victory/Defeat Stop (`TickController`):** Checks `paused` after every tick inside Turbo/Play loops so `SeekController` (`stopOnOutcome=true`) and `ReplayExporter` (`autoFinish`) stop on the exact Victory/Defeat tick with zero overshoot.
+- **Optimizer Telemetry & Guard Fixes (`companion/optimizer.py`, `TasIpcServer`):** Fixed `EvalMetrics.player_credits` (`teamId` with `id` fallback), fixed ally/enemy classification using `isEnemy`, enabled `excludeTrees=True` across `TasOptimizer`, `TasIpcServer.broadcastTelemetryIfDue`, and the Script IDE Live Units sidebar, and guarded `baseline_tick <= min_modified_tick` so trials never evict their own pinned baseline Greenzone snapshot.
+- **Silent Worker Throughput & Parity (`companion/launcher.py`, `companion/parallel_optimizer.py`, `EngineBridge`, `TasConfig`):** Added `-XX:+DisableExplicitGC` to eliminate explicit `System.gc()` stalls on every savestate reload, passed optional `-Drwtas.aiDifficulty=<int>`, `-Drwtas.greenzoneInterval=0`, `-Drwtas.trailSampleInterval=0`, and higher Turbo budgets (`-Drwtas.maxTurboTicks=256`, `-Drwtas.turboBudgetMs=50`) to parallel workers, and disabled `renderVsync`/heavy shaders in RAM for silent workers.
+- **TAStudio Authoring Polish (`validators.py`, `dialogs.py`, `branches.py`, `tastudio_app.py`):** Allowed `'-'` in Optimizer command-range keystroke validation (`"0, 2-4"`), removed stray tab jump on Undo, preserved `units` registry and `checkpoints` across online→offline promotion, branch saves, and optimizer saves, preserved `attackMode` and rare fields in `CommandEditorDialog`, prevented silent branch slug overwrites on colliding display names, and preserved Memory Watch scroll/selection across live polls.
+
+---
+
 ## [1.2.0] — 2026-12-17
 
 ### Replay Importer & Linter Improvements

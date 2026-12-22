@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
@@ -36,6 +37,19 @@ from .validators import (
 class CommandEditorDialog(tk.Toplevel):
     """Modal dialog for adding or editing a single .rwtas command."""
 
+    _KIND_EXCLUSIVE_KEYS: tuple[str, ...] = (
+        "wp",
+        "action",
+        "actionX",
+        "actionY",
+        "actionTarget",
+        "rallyX",
+        "rallyY",
+        "attackMode",
+        "stop",
+        "dedup",
+    )
+
     def __init__(
         self,
         parent: tk.Misc,
@@ -43,18 +57,21 @@ class CommandEditorDialog(tk.Toplevel):
         initial: dict[str, Any] | None = None,
         default_tick: int = 0,
         default_team: int = 0,
+        *,
+        modal: bool = True,
     ) -> None:
         super().__init__(parent)
         self.title(title)
         self.resizable(False, False)
         if isinstance(parent, tk.Wm):
             self.transient(parent)
-        self.grab_set()
+        if modal:
+            self.grab_set()
         self.configure(bg="#1e222a")
         self.result: dict[str, Any] | None = None
 
-        cmd = initial or {}
-        self._initial: dict[str, Any] = dict(cmd)
+        cmd = copy.deepcopy(initial) if isinstance(initial, dict) else {}
+        self._initial: dict[str, Any] = cmd
         raw_wp = cmd.get("wp")
         wp: dict[str, Any] = raw_wp if isinstance(raw_wp, dict) else {}
 
@@ -65,10 +82,13 @@ class CommandEditorDialog(tk.Toplevel):
         kind_default = "waypoint"
         if cmd.get("action"):
             kind_default = "action"
-        elif "rallyX" in cmd:
+        elif "rallyX" in cmd or "rallyY" in cmd:
             kind_default = "rally"
+        elif cmd.get("attackMode") and not wp:
+            kind_default = "attackMode"
         elif cmd.get("stop") and not wp:
             kind_default = "stop"
+        self._initial_kind = kind_default
         self.var_kind = tk.StringVar(self, value=kind_default)
 
         self.var_wp_type = tk.StringVar(self, value=str(wp.get("type", "move")))
@@ -77,8 +97,10 @@ class CommandEditorDialog(tk.Toplevel):
         self.var_target_unit = tk.StringVar(self, value=str(wp.get("targetUnit", cmd.get("actionTarget", -1))))
         self.var_build_type = tk.StringVar(self, value=str(wp.get("buildType", "")))
         self.var_action_id = tk.StringVar(self, value=str(cmd.get("action", "")))
+        self.var_attack_mode = tk.StringVar(self, value=str(cmd.get("attackMode", "")))
         self.var_queue = tk.BooleanVar(self, value=bool(cmd.get("queue", False)))
         self.var_replace = tk.BooleanVar(self, value=bool(cmd.get("replace", False)))
+        self.var_undo = tk.BooleanVar(self, value=bool(cmd.get("undo", False)))
 
         v_uint = (self.register(is_valid_uint_input), "%P")
         v_int = (self.register(is_valid_int_input), "%P")
@@ -97,7 +119,7 @@ class CommandEditorDialog(tk.Toplevel):
                 ttk.Combobox(
                     frm,
                     textvariable=self.var_kind,
-                    values=["waypoint", "action", "rally", "stop"],
+                    values=["waypoint", "action", "rally", "attackMode", "stop"],
                     state="readonly",
                     width=16,
                 ),
@@ -111,6 +133,15 @@ class CommandEditorDialog(tk.Toplevel):
             ("Target Unit ID (-1=none):", ttk.Entry(frm, textvariable=self.var_target_unit, width=16, validate="key", validatecommand=v_int)),
             ("Build Unit Type:", ttk.Entry(frm, textvariable=self.var_build_type, width=24)),
             ("Special Action ID:", ttk.Entry(frm, textvariable=self.var_action_id, width=24)),
+            (
+                "Attack Mode (Stance):",
+                ttk.Combobox(
+                    frm,
+                    textvariable=self.var_attack_mode,
+                    values=["", "aggressive", "defensive", "holdFire", "onlyInRange", "outOfRange"],
+                    width=20,
+                ),
+            ),
         ]
         for r, (label, widget) in enumerate(rows):
             ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", pady=3, padx=(0, 8))
@@ -119,8 +150,9 @@ class CommandEditorDialog(tk.Toplevel):
         flags_row = len(rows)
         flags_frm = ttk.Frame(frm)
         flags_frm.grid(row=flags_row, column=0, columnspan=2, sticky="w", pady=(6, 8))
-        ttk.Checkbutton(flags_frm, text="Shift-Queue (queue)", variable=self.var_queue).pack(side="left", padx=(0, 12))
-        ttk.Checkbutton(flags_frm, text="Replace Active", variable=self.var_replace).pack(side="left")
+        ttk.Checkbutton(flags_frm, text="Shift-Queue (queue)", variable=self.var_queue).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(flags_frm, text="Replace Active", variable=self.var_replace).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(flags_frm, text="Undo / Cancel", variable=self.var_undo).pack(side="left")
 
         btn_frm = ttk.Frame(frm)
         btn_frm.grid(row=flags_row + 1, column=0, columnspan=2, sticky="e")
@@ -129,7 +161,33 @@ class CommandEditorDialog(tk.Toplevel):
 
         self.bind("<Return>", lambda _e: self._on_ok())
         self.bind("<Escape>", lambda _e: self.destroy())
-        self.wait_window(self)
+        if modal:
+            self.wait_window(self)
+
+    def _populate_waypoint_fields(
+        self,
+        out: dict[str, Any],
+        x: float,
+        y: float,
+        target_unit: int,
+    ) -> None:
+        raw_old_wp = self._initial.get("wp")
+        wp: dict[str, Any] = copy.deepcopy(raw_old_wp) if isinstance(raw_old_wp, dict) else {}
+        wp["type"] = self.var_wp_type.get().strip() or "move"
+        wp["x"] = x
+        wp["y"] = y
+        if target_unit >= 0:
+            wp["targetUnit"] = target_unit
+        else:
+            wp.pop("targetUnit", None)
+        btype = self.var_build_type.get().strip()
+        if btype:
+            wp["buildType"] = btype
+            if "buildQueue" not in wp:
+                wp["buildQueue"] = 1
+        else:
+            wp.pop("buildType", None)
+        out["wp"] = wp
 
     def _populate_kind_fields(
         self,
@@ -140,28 +198,33 @@ class CommandEditorDialog(tk.Toplevel):
         target_unit: int,
     ) -> bool:
         if kind == "waypoint":
-            wp: dict[str, Any] = {"type": self.var_wp_type.get().strip() or "move", "x": x, "y": y}
-            if target_unit >= 0:
-                wp["targetUnit"] = target_unit
-            btype = self.var_build_type.get().strip()
-            if btype:
-                wp["buildType"] = btype
-                wp["buildQueue"] = 1
-            out["wp"] = wp
+            self._populate_waypoint_fields(out, x, y, target_unit)
         elif kind == "action":
             aid = self.var_action_id.get().strip()
             if not aid:
                 messagebox.showerror("Invalid Input", "Special Action ID is required.", parent=self)
                 return False
             out["action"] = aid
-            if x != 0.0 or y != 0.0:
+            had_action_xy = "actionX" in self._initial or "actionY" in self._initial
+            if x != 0.0 or y != 0.0 or had_action_xy:
                 out["actionX"] = x
                 out["actionY"] = y
+            else:
+                out.pop("actionX", None)
+                out.pop("actionY", None)
             if target_unit >= 0:
                 out["actionTarget"] = target_unit
+            else:
+                out.pop("actionTarget", None)
         elif kind == "rally":
             out["rallyX"] = x
             out["rallyY"] = y
+        elif kind == "attackMode":
+            am = self.var_attack_mode.get().strip()
+            if not am:
+                messagebox.showerror("Invalid Input", "Attack Mode is required.", parent=self)
+                return False
+            out["attackMode"] = am
         elif kind == "stop":
             out["stop"] = True
         return True
@@ -178,24 +241,35 @@ class CommandEditorDialog(tk.Toplevel):
             messagebox.showerror("Invalid Input", str(exc), parent=self)
             return
 
-        out: dict[str, Any] = {
-            "record": "cmd",
-            "tick": tick,
-            "team": team,
-            "units": unit_ids,
-        }
+        kind = self.var_kind.get()
+        # Preserve all untouched/rare command fields from initial command when editing.
+        out: dict[str, Any] = copy.deepcopy(self._initial)
+        if self._initial and kind != self._initial_kind:
+            for key in self._KIND_EXCLUSIVE_KEYS:
+                out.pop(key, None)
+
+        out["record"] = "cmd"
+        out["tick"] = tick
+        out["team"] = team
+        out["units"] = unit_ids
+
         old_tags = self._initial.get("unitTags")
         if isinstance(old_tags, list) and len(old_tags) == len(unit_ids) and len(unit_ids) > 0:
             out["unitTags"] = list(old_tags)
-        if self.var_queue.get():
-            out["queue"] = True
-        if self.var_replace.get():
-            out["replace"] = True
-        if self._initial.get("undo"):
-            out["undo"] = True
-        kind = self.var_kind.get()
-        if self._initial.get("dedup") and kind == "waypoint":
-            out["dedup"] = True
+        else:
+            out.pop("unitTags", None)
+
+        for flag_key, flag_var in (("queue", self.var_queue), ("replace", self.var_replace), ("undo", self.var_undo)):
+            if flag_var.get():
+                out[flag_key] = True
+            else:
+                out.pop(flag_key, None)
+
+        am = self.var_attack_mode.get().strip()
+        if am:
+            out["attackMode"] = am
+        elif kind != "attackMode":
+            out.pop("attackMode", None)
 
         if not self._populate_kind_fields(out, kind, x, y, target_unit):
             return
@@ -600,14 +674,16 @@ class PreferencesDialog(tk.Toplevel):
         initial: UserPreferences,
         *,
         on_export_diagnostics: Callable[[tk.Misc], None] | None = None,
+        modal: bool = True,
     ) -> None:
         super().__init__(parent)
         self.title("RW-TAS Preferences & Configurable Hotkeys")
-        self.geometry("680x585")
-        self.minsize(600, 500)
+        self.geometry("680x615")
+        self.minsize(600, 520)
         if isinstance(parent, tk.Wm):
             self.transient(parent)
-        self.grab_set()
+        if modal:
+            self.grab_set()
         self.configure(bg="#1e222a")
 
         prefs = initial.normalized()
@@ -625,6 +701,7 @@ class PreferencesDialog(tk.Toplevel):
         self.var_hud_attack_rings = tk.BooleanVar(self, value=prefs.hud_attack_range_rings)
         self.var_hud_sight_rings = tk.BooleanVar(self, value=prefs.hud_sight_range_rings)
         self.var_hud_ring_scope = tk.StringVar(self, value=prefs.hud_ring_scope)
+        self.var_hud_astar_paths = tk.BooleanVar(self, value=prefs.hud_astar_paths)
         self.var_last_movie_dir = tk.StringVar(self, value=prefs.last_movie_dir)
         self.var_last_script_dir = tk.StringVar(self, value=prefs.last_script_dir)
         self._hotkey_vars: dict[str, tk.StringVar] = {
@@ -729,18 +806,23 @@ class PreferencesDialog(tk.Toplevel):
             state="readonly",
             width=16,
         ).grid(row=9, column=1, sticky="w", pady=4)
+        ttk.Checkbutton(
+            gen_tab,
+            text="A* Paths (HUD, FoW-safe)",
+            variable=self.var_hud_astar_paths,
+        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=3)
 
-        ttk.Separator(gen_tab, orient="horizontal").grid(row=10, column=0, columnspan=2, sticky="ew", pady=10)
-        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=11, column=0, sticky="w", pady=4)
-        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=11, column=1, sticky="ew", pady=4)
-        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=12, column=0, sticky="w", pady=4)
-        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=12, column=1, sticky="ew", pady=4)
+        ttk.Separator(gen_tab, orient="horizontal").grid(row=11, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Label(gen_tab, text="Default Movie Folder:").grid(row=12, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_movie_dir, width=42).grid(row=12, column=1, sticky="ew", pady=4)
+        ttk.Label(gen_tab, text="Default Script Folder:").grid(row=13, column=0, sticky="w", pady=4)
+        ttk.Entry(gen_tab, textvariable=self.var_last_script_dir, width=42).grid(row=13, column=1, sticky="ew", pady=4)
         self.btn_clear_recent = ttk.Button(
             gen_tab,
             text=f"Clear Recent Movies List ({len(prefs.recent_movies)})",
             command=self._mark_clear_recent,
         )
-        self.btn_clear_recent.grid(row=13, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        self.btn_clear_recent.grid(row=14, column=0, columnspan=2, sticky="w", pady=(10, 4))
 
         # Footer Buttons
         btns = ttk.Frame(self, padding=(10, 4, 10, 10))
@@ -755,7 +837,8 @@ class PreferencesDialog(tk.Toplevel):
         ttk.Button(btns, text="Save & Apply", style="Accent.TButton", command=self._on_save).pack(side="right")
 
         self.bind("<Escape>", lambda _e: self.destroy())
-        self.wait_window(self)
+        if modal:
+            self.wait_window(self)
 
     def _apply_preset(self) -> None:
         preset = self.var_preset.get().strip().upper() or "US"
@@ -801,11 +884,15 @@ class PreferencesDialog(tk.Toplevel):
             minimap_show_trails=self._initial.minimap_show_trails,
             minimap_show_hotspots=self._initial.minimap_show_hotspots,
             minimap_trail_scope=self._initial.minimap_trail_scope,
+            minimap_show_resources=self._initial.minimap_show_resources,
+            minimap_show_ai_targets=self._initial.minimap_show_ai_targets,
+            minimap_show_astar_paths=self._initial.minimap_show_astar_paths,
             hud_waypoint_overlay=bool(self.var_hud_overlay.get()),
             hud_overlay_lookahead_ticks=lookahead,
             hud_attack_range_rings=bool(self.var_hud_attack_rings.get()),
             hud_sight_range_rings=bool(self.var_hud_sight_rings.get()),
             hud_ring_scope=normalize_ring_scope(self.var_hud_ring_scope.get()),
+            hud_astar_paths=bool(self.var_hud_astar_paths.get()),
             hotkey_preset=self.var_preset.get().strip().upper() or "US",
             hotkeys=hotkeys,
         ).normalized()

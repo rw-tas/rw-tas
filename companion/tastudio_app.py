@@ -45,12 +45,14 @@ from .ui.dialogs import (
 from .ui.lint_mixin import LintMixin
 from .ui.minimap_mixin import MinimapMixin
 from .ui.optimizer_mixin import OptimizerMixin
+from .ui.seed_hunter_mixin import SeedHunterMixin
 from .ui.timeline_mixin import TimelineMixin
 from .ui.validators import (
     DEFAULT_EXAMPLE_SCRIPT,
     SPEED_CHOICES,
     WAYPOINT_TYPES,
     apply_dark_theme,
+    is_valid_cmd_range_input,
     is_valid_float_input,
     is_valid_int_input,
     is_valid_ufloat_input,
@@ -70,6 +72,7 @@ __all__ = [
     "TaStudioApp",
     "WAYPOINT_TYPES",
     "classify_toast_style",
+    "is_valid_cmd_range_input",
     "is_valid_float_input",
     "is_valid_int_input",
     "is_valid_ufloat_input",
@@ -167,7 +170,7 @@ def _ensure_tcl_tk_env() -> None:
     _resolve_tcl_tk_dir("TK_LIBRARY", "tk", "tk.tcl")
 
 
-class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, LintMixin):
+class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, SeedHunterMixin, LintMixin):
     """Main Tkinter/ttk TAStudio Companion Window."""
 
     def __init__(
@@ -200,10 +203,15 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.latest_state: dict[str, Any] = {}
         self.movie_commands: list[dict[str, Any]] = []
         self.movie_header: dict[str, Any] | None = None
+        self.movie_units: list[dict[str, Any]] = []
         self.movie_checkpoints: dict[str, str] = {}
         self.offline_movie: RwtasMovie | None = None
         self.last_units: list[dict[str, Any]] = []
         self.last_teams: list[dict[str, Any]] = []
+        self.last_detailed_units: list[dict[str, Any]] = []
+        self.last_triggers_data: dict[str, Any] = {}
+        self._last_seen_map_path: str = ""
+        self._was_in_match: bool = False
         self._last_movie_cmd_count: int = -1
         self._last_gz_ticks: list[int] = []
         self._last_branch_map: str = ""
@@ -265,8 +273,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._vcmd_int = (self.root.register(is_valid_int_input), "%P")
         self._vcmd_ufloat = (self.root.register(is_valid_ufloat_input), "%P")
         self._vcmd_float = (self.root.register(is_valid_float_input), "%P")
-        self._vcmd_cmd_ids = (self.root.register(is_valid_unit_id_list_input), "%P")
+        self._vcmd_cmd_ids = (self.root.register(is_valid_cmd_range_input), "%P")
         self._init_minimap_state()
+        self._init_seed_hunter_state()
 
         # Phase 8 Lint & Remap tab state
         self._lint_was_active: bool = False
@@ -306,6 +315,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             "notif": self._handle_ui_notif,
             "movie": self._apply_movie,
             "memory": self._handle_ui_memory,
+            "memory_details": self._handle_ui_memory_details,
+            "ai_data": self._handle_ui_ai_data,
+            "triggers_data": self._handle_ui_triggers_data,
             "map_data": self._handle_ui_map_data,
             "trails_data": self._handle_ui_trails_data,
             "replay_imported": self._handle_ui_replay_imported,
@@ -313,12 +325,18 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             "rpc_err": self._handle_ui_rpc_err,
             "branch_saved": self._handle_ui_branch_saved,
             "script_done": self._handle_ui_script_done,
+            "script_reactive_progress": self._handle_ui_script_reactive_progress,
+            "script_reactive_done": self._handle_ui_script_reactive_done,
             "script_opt_trial": self._handle_ui_script_opt_trial,
             "script_opt_done": self._handle_ui_script_opt_done,
             "opt_baseline": self._handle_ui_opt_baseline,
             "opt_trial": self._handle_ui_opt_trial,
             "opt_done": self._handle_ui_opt_done,
             "opt_err": self._handle_ui_opt_err,
+            "seed_trial": self._handle_ui_seed_trial,
+            "seed_done": self._handle_ui_seed_done,
+            "seed_err": self._handle_ui_seed_err,
+            "seed_applied": self._handle_ui_seed_applied,
             "lint_report": self._render_lint_report,
             "lint_applied": self._handle_ui_lint_applied,
             "undo_applied": self._handle_ui_undo_applied,
@@ -566,6 +584,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._build_scripting_tab()
         self._build_branches_tab()
         self._build_optimizer_tab()
+        self._build_seed_hunter_tab()
         self._build_lint_tab()
 
         # Global Timeline Undo / Redo / Duplicate shortcuts (skip when focus is inside a text/entry editor)
@@ -603,12 +622,27 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             bar, text="Hide Trees", variable=self.var_mem_hide_trees, command=self._on_memory_hide_trees_toggled
         ).pack(side="left", padx=(0, 10))
         ttk.Button(bar, text="Refresh Now", command=self._refresh_memory_now).pack(side="left", padx=4)
-        ttk.Label(bar, text="Search type/tag/id:").pack(side="right", padx=(6, 4))
-        ent = ttk.Entry(bar, textvariable=self.var_mem_filter, width=20)
-        ent.pack(side="right")
-        ent.bind("<KeyRelease>", lambda _e: self._render_memory_tables())
+        search_frm = ttk.Frame(bar)
+        search_frm.pack(side="right")
+        ttk.Label(search_frm, text="Search type/tag/id:").pack(side="left", padx=(6, 4))
+        ent = ttk.Entry(search_frm, textvariable=self.var_mem_filter, width=20)
+        ent.pack(side="left")
+        ent.bind("<KeyRelease>", lambda _e: self._on_memory_filter_changed())
 
-        pane = ttk.Panedwindow(tab, orient="vertical")
+        self.mem_notebook = ttk.Notebook(tab)
+        self.mem_notebook.pack(fill="both", expand=True)
+
+        self._build_mem_units_subtab()
+        self._build_mem_ai_subtab()
+        self._build_mem_factory_subtab()
+        self._build_mem_triggers_subtab()
+        self.mem_notebook.bind("<<NotebookTabChanged>>", lambda _e: self._on_memory_subtab_changed())
+
+    def _build_mem_units_subtab(self) -> None:
+        self.mem_units_tab = ttk.Frame(self.mem_notebook, padding=4)
+        self.mem_notebook.add(self.mem_units_tab, text="Units & Teams")
+
+        pane = ttk.Panedwindow(self.mem_units_tab, orient="vertical")
         pane.pack(fill="both", expand=True)
 
         u_frm = ttk.Frame(pane)
@@ -656,14 +690,138 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.team_tree.pack(fill="both", expand=True)
         pane.add(t_frm, weight=1)
 
+    def _build_mem_ai_subtab(self) -> None:
+        self.mem_ai_tab = ttk.Frame(self.mem_notebook, padding=4)
+        self.mem_notebook.add(self.mem_ai_tab, text="AI Brain")
+        self.var_mem_ai_summary = tk.StringVar(self.root, value="AI Brain: awaiting match telemetry")
+        ttk.Label(
+            self.mem_ai_tab, textvariable=self.var_mem_ai_summary, font=("Consolas", 9), foreground="#88c0d0"
+        ).pack(anchor="w", pady=(0, 4))
+
+        pane = ttk.Panedwindow(self.mem_ai_tab, orient="vertical")
+        pane.pack(fill="both", expand=True)
+
+        z_frm = ttk.LabelFrame(pane, text="AI Base Zones (Read-Only)", padding=4)
+        z_cols = ("team", "zone", "state", "pos", "under_atk", "target_bldg", "unafford", "builders", "units", "delay")
+        self.ai_zones_tree = ttk.Treeview(z_frm, columns=z_cols, show="headings")
+        z_specs = [
+            ("team", "Team", 48),
+            ("zone", "Zone", 52),
+            ("state", "State", 90),
+            ("pos", "(X, Y) R", 130),
+            ("under_atk", "Under Atk", 88),
+            ("target_bldg", "Target Bldg", 125),
+            ("unafford", "Unafford $", 80),
+            ("builders", "Builders (Idle)", 98),
+            ("units", "Units", 55),
+            ("delay", "BuildDelay", 76),
+        ]
+        for key, label, width in z_specs:
+            self.ai_zones_tree.heading(key, text=label)
+            self.ai_zones_tree.column(key, width=width, anchor="w")
+        z_sb = ttk.Scrollbar(z_frm, orient="vertical", command=self.ai_zones_tree.yview)
+        self.ai_zones_tree.configure(yscrollcommand=z_sb.set)
+        self.ai_zones_tree.pack(side="left", fill="both", expand=True)
+        z_sb.pack(side="right", fill="y")
+        pane.add(z_frm, weight=2)
+
+        g_frm = ttk.LabelFrame(pane, text="AI Attack & Transport Groups (Read-Only)", padding=4)
+        g_cols = ("team", "kind", "zone", "status", "members", "pos", "target", "move_type", "timers")
+        self.ai_groups_tree = ttk.Treeview(g_frm, columns=g_cols, show="headings")
+        g_specs = [
+            ("team", "Team", 48),
+            ("kind", "Kind", 76),
+            ("zone", "Zone", 52),
+            ("status", "Status", 82),
+            ("members", "Members", 76),
+            ("pos", "Group (X, Y)", 115),
+            ("target", "Target (X, Y / Unit)", 165),
+            ("move_type", "Move Type", 86),
+            ("timers", "Wait / Stage", 105),
+        ]
+        for key, label, width in g_specs:
+            self.ai_groups_tree.heading(key, text=label)
+            self.ai_groups_tree.column(key, width=width, anchor="w")
+        g_sb = ttk.Scrollbar(g_frm, orient="vertical", command=self.ai_groups_tree.yview)
+        self.ai_groups_tree.configure(yscrollcommand=g_sb.set)
+        self.ai_groups_tree.pack(side="left", fill="both", expand=True)
+        g_sb.pack(side="right", fill="y")
+        pane.add(g_frm, weight=2)
+
+    def _build_mem_factory_subtab(self) -> None:
+        self.mem_factory_tab = ttk.Frame(self.mem_notebook, padding=4)
+        self.mem_notebook.add(self.mem_factory_tab, text="Factory Queues")
+        self.var_mem_factory_summary = tk.StringVar(self.root, value="Factory Queues: awaiting detailed unit scan")
+        ttk.Label(
+            self.mem_factory_tab, textvariable=self.var_mem_factory_summary, font=("Consolas", 9), foreground="#88c0d0"
+        ).pack(anchor="w", pady=(0, 4))
+
+        frm = ttk.Frame(self.mem_factory_tab)
+        frm.pack(fill="both", expand=True)
+        f_cols = ("id", "type", "team", "pos", "active", "queued", "items", "rally")
+        self.factory_tree = ttk.Treeview(frm, columns=f_cols, show="headings")
+        f_specs = [
+            ("id", "Unit ID", 70),
+            ("type", "Factory Type", 145),
+            ("team", "Team", 48),
+            ("pos", "(X, Y)", 110),
+            ("active", "Active %", 72),
+            ("queued", "Queued", 62),
+            ("items", "Build Queue", 330),
+            ("rally", "Rally (X, Y)", 110),
+        ]
+        for key, label, width in f_specs:
+            self.factory_tree.heading(key, text=label)
+            self.factory_tree.column(key, width=width, anchor="w")
+        f_sb = ttk.Scrollbar(frm, orient="vertical", command=self.factory_tree.yview)
+        self.factory_tree.configure(yscrollcommand=f_sb.set)
+        self.factory_tree.pack(side="left", fill="both", expand=True)
+        f_sb.pack(side="right", fill="y")
+
+    def _build_mem_triggers_subtab(self) -> None:
+        self.mem_triggers_tab = ttk.Frame(self.mem_notebook, padding=4)
+        self.mem_notebook.add(self.mem_triggers_tab, text="Triggers")
+        self.var_mem_triggers_summary = tk.StringVar(self.root, value="Triggers: awaiting match telemetry")
+        ttk.Label(
+            self.mem_triggers_tab, textvariable=self.var_mem_triggers_summary, font=("Consolas", 9), foreground="#88c0d0"
+        ).pack(anchor="w", pady=(0, 4))
+
+        frm = ttk.Frame(self.mem_triggers_tab)
+        frm.pack(fill="both", expand=True)
+        tr_cols = ("id", "name", "type", "team", "activated", "repeat", "warmup", "delay", "timer", "text")
+        self.triggers_tree = ttk.Treeview(frm, columns=tr_cols, show="headings")
+        tr_specs = [
+            ("id", "ID", 90),
+            ("name", "Name", 130),
+            ("type", "Type", 110),
+            ("team", "Team", 48),
+            ("activated", "Active", 58),
+            ("repeat", "Repeat", 58),
+            ("warmup", "Warmup", 72),
+            ("delay", "Delay", 72),
+            ("timer", "Timer", 72),
+            ("text", "Text", 240),
+        ]
+        for key, label, width in tr_specs:
+            self.triggers_tree.heading(key, text=label)
+            self.triggers_tree.column(key, width=width, anchor="w")
+        tr_sb = ttk.Scrollbar(frm, orient="vertical", command=self.triggers_tree.yview)
+        self.triggers_tree.configure(yscrollcommand=tr_sb.set)
+        self.triggers_tree.pack(side="left", fill="both", expand=True)
+        tr_sb.pack(side="right", fill="y")
+
     def _build_scripting_tab(self) -> None:
         self.script_ide = TasScriptIdeFrame(
             self.notebook,
             on_run_macro=self._run_script_macro_async,
+            on_run_reactive=self._run_script_reactive_async,
             on_run_optimizer=self._run_script_optimizer_async,
             on_stop_optimizer=self._stop_optimizer_search,
             on_apply_best=self._apply_optimizer_best,
+            on_save_best_branch=self._save_optimizer_best_branch,
             get_live_units=self._get_ide_live_units,
+            get_initial_script_dir=lambda: self.user_prefs.last_script_dir,
+            on_script_dir_used=self._record_last_script_dir,
         )
         self.notebook.add(self.script_ide, text="Python Scripting & Macros")
 
@@ -752,6 +910,10 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             self.user_prefs.minimap_show_trails = bool(self.var_mm_show_trails.get())
             self.user_prefs.minimap_show_hotspots = bool(self.var_mm_show_hotspots.get())
             self.user_prefs.minimap_trail_scope = self._minimap_trail_scope_key()
+        if hasattr(self, "var_mm_show_resources"):
+            self.user_prefs.minimap_show_resources = bool(self.var_mm_show_resources.get())
+            self.user_prefs.minimap_show_ai_targets = bool(self.var_mm_show_ai_targets.get())
+            self.user_prefs.minimap_show_astar_paths = bool(self.var_mm_show_astar_paths.get())
         self.user_prefs.hud_waypoint_overlay = bool(self.var_hud_overlay.get())
 
     def _export_diagnostic_bundle(self, parent: tk.Misc | None = None) -> None:
@@ -818,6 +980,12 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._rebuild_recent_movies_menu()
         self._save_current_preferences()
 
+    def _record_last_script_dir(self, folder: str) -> None:
+        clean = str(folder or "").strip()
+        if clean:
+            self.user_prefs.last_script_dir = clean
+            self._save_current_preferences()
+
     def _make_recent_movie_cmd(self, target: str) -> Callable[[], None]:
         return lambda: self._load_movie_from_path(target)
 
@@ -849,6 +1017,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
                     "attackRangeRings": bool(self.user_prefs.hud_attack_range_rings),
                     "sightRangeRings": bool(self.user_prefs.hud_sight_range_rings),
                     "ringScope": str(self.user_prefs.hud_ring_scope),
+                    "astarPaths": bool(self.user_prefs.hud_astar_paths),
                 },
             )
 
@@ -866,6 +1035,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
                     attack_range_rings=prefs.hud_attack_range_rings,
                     sight_range_rings=prefs.hud_sight_range_rings,
                     ring_scope=prefs.hud_ring_scope,
+                    astar_paths=prefs.hud_astar_paths,
                 )
                 if push_hotkeys:
                     cli.set_hotkeys(
@@ -1017,6 +1187,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         hdr = copy.deepcopy(self.movie_header) if isinstance(self.movie_header, dict) else {}
         self.offline_movie = RwtasMovie(
             header=hdr,
+            units=copy.deepcopy(self.movie_units),
             commands=copy.deepcopy(self.movie_commands),
             checkpoints=checkpoints_dict_to_list(self.movie_checkpoints),
         )
@@ -1025,6 +1196,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
     def _disconnect(self) -> None:
         cli = self.client
         self.client = None
+        self._invalidate_minimap_map_cache()
+        self._last_seen_map_path = ""
+        self._was_in_match = False
         promoted = self._promote_online_movie_to_offline()
         if cli is not None:
             close_fn = getattr(cli, "close", None)
@@ -1076,6 +1250,37 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._render_memory_tables()
         self._refresh_memory_now()
 
+    def _on_memory_filter_changed(self) -> None:
+        self._render_memory_tables()
+        self._render_factory_queues_table()
+
+    def _active_memory_subtab(self) -> str:
+        if not hasattr(self, "mem_notebook"):
+            return "units"
+        try:
+            cur = self.mem_notebook.select()
+        except tk.TclError:
+            return "units"
+        if cur == str(self.mem_ai_tab):
+            return "ai"
+        if cur == str(self.mem_factory_tab):
+            return "factory"
+        if cur == str(self.mem_triggers_tab):
+            return "triggers"
+        return "units"
+
+    def _on_memory_subtab_changed(self) -> None:
+        subtab = self._active_memory_subtab()
+        if subtab == "ai":
+            self._render_ai_brain_tables()
+        elif subtab == "factory":
+            self._render_factory_queues_table()
+        elif subtab == "triggers":
+            self._render_triggers_table()
+        else:
+            self._render_memory_tables()
+        self._refresh_memory_now()
+
     def _refresh_memory_now(self) -> None:
         cli = self.client
         if cli is None or not cli.connected or not self.latest_state.get("inMatch"):
@@ -1083,17 +1288,35 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         team_filter = int(self.latest_state.get("playerTeamId", 0)) if self.var_mem_player_only.get() else None
         sel_only = bool(self.var_mem_selected_only.get())
         exclude_trees = bool(self.var_mem_hide_trees.get())
+        subtab = self._active_memory_subtab()
 
         def worker() -> None:
             try:
-                u_res = cli.get_units(
-                    team=team_filter,
-                    selected_only=sel_only,
-                    exclude_trees=exclude_trees,
-                    limit=400,
-                )
-                t_res = cli.get_teams()
-                self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
+                if subtab == "ai":
+                    ai_res = cli.get_ai(team=team_filter)
+                    self._ui_queue.put(("ai_data", ai_res))
+                elif subtab == "triggers":
+                    tr_res = cli.get_triggers()
+                    self._ui_queue.put(("triggers_data", tr_res))
+                elif subtab == "factory":
+                    u_res = cli.get_units(
+                        team=team_filter,
+                        selected_only=sel_only,
+                        exclude_trees=exclude_trees,
+                        limit=400,
+                        include_details=True,
+                    )
+                    t_res = cli.get_teams()
+                    self._ui_queue.put(("memory_details", (u_res.get("units", []), t_res.get("teams", []))))
+                else:
+                    u_res = cli.get_units(
+                        team=team_filter,
+                        selected_only=sel_only,
+                        exclude_trees=exclude_trees,
+                        limit=400,
+                    )
+                    t_res = cli.get_teams()
+                    self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
             except Exception:
                 pass
 
@@ -1232,6 +1455,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
 
     def _handle_ui_disconnected(self, _payload: Any) -> None:
         self.client = None
+        self._invalidate_minimap_map_cache()
+        self._last_seen_map_path = ""
+        self._was_in_match = False
         promoted = self._promote_online_movie_to_offline()
         self.var_conn_status.set("DISCONNECTED")
         self.lbl_conn.configure(foreground="#bf616a")
@@ -1249,6 +1475,26 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.last_teams = teams
         self._render_memory_tables()
         self._redraw_minimap()
+
+    def _handle_ui_memory_details(self, payload: Any) -> None:
+        units, teams = payload
+        self.last_units = units
+        self.last_detailed_units = units
+        self.last_teams = teams
+        self._render_memory_tables()
+        self._render_factory_queues_table()
+        self._redraw_minimap()
+
+    def _handle_ui_ai_data(self, payload: Any) -> None:
+        if isinstance(payload, dict):
+            self.last_ai_data = payload
+            self._render_ai_brain_tables()
+            self._redraw_minimap()
+
+    def _handle_ui_triggers_data(self, payload: Any) -> None:
+        if isinstance(payload, dict):
+            self.last_triggers_data = payload
+            self._render_triggers_table()
 
     def _handle_ui_rpc_ok(self, payload: Any) -> None:
         method, res = payload
@@ -1290,6 +1536,37 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self.script_ide.append_output(status_line, is_error=not ok)
         if ok:
             self._refresh_movie_async()
+
+    def _handle_ui_script_reactive_progress(self, payload: Any) -> None:
+        tick, n_cmds = payload
+        self.var_opt_status.set(f"Reactive Compile: T{tick} ({n_cmds} compiled cmds)")
+
+    def _handle_ui_script_reactive_done(self, payload: Any) -> None:
+        ok, out_text, compiled, pre_cmds, mv = payload
+        self._opt_running = False
+        self.script_ide.set_running(False)
+        if out_text:
+            self.script_ide.append_output(out_text, is_error=not ok)
+        if ok:
+            self._push_undo(f"Compile Reactive ({len(compiled)} cmds)", pre_cmds)
+            if isinstance(mv, dict):
+                self._apply_movie(mv)
+            else:
+                self.movie_commands = copy.deepcopy(list(compiled))
+                if self.offline_movie is not None:
+                    self.offline_movie.commands = copy.deepcopy(list(compiled))
+                    self.offline_movie.sort_and_normalize_commands()
+                self._refresh_command_table()
+            self.script_ide.append_output(
+                f"\n[OK] Compiled reactive script -> {len(compiled)} deterministic .rwtas command(s).\n",
+                is_error=False,
+            )
+            self._set_local_toast(f"Compiled reactive script ({len(compiled)} cmds)")
+        else:
+            self.script_ide.append_output(
+                "\n[ERROR] Reactive compile failed (see details above).\n",
+                is_error=True,
+            )
 
     def _handle_ui_script_opt_trial(self, payload: Any) -> None:
         tr, best = payload
@@ -1437,12 +1714,6 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._set_local_toast(f"{action}: {label} (-{gz_inv} GZ{seed_note})")
         self._update_undo_redo_buttons()
         self._rebuild_recent_movies_menu()
-        try:
-            tab_count = len(self.notebook.tabs())
-            if 0 <= self.user_prefs.active_tab < tab_count:
-                self.notebook.select(self.user_prefs.active_tab)
-        except tk.TclError:
-            pass
 
     def _update_alert_banner(self, st: dict[str, Any]) -> None:
         mp_locked = bool(st.get("multiplayerLocked", False))
@@ -1548,6 +1819,16 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
 
         self._sync_remote_overlay_state(st.get("overlay"))
 
+        cur_map_path = str(st.get("mapPath") or map_name or "")
+        if not in_match and self._was_in_match:
+            self._invalidate_minimap_map_cache()
+            self._last_seen_map_path = ""
+        elif in_match and cur_map_path:
+            if self._last_seen_map_path and cur_map_path != self._last_seen_map_path:
+                self._invalidate_minimap_map_cache()
+            self._last_seen_map_path = cur_map_path
+        self._was_in_match = in_match
+
         if in_match and map_name and map_name != self._last_branch_map:
             self._last_branch_map = map_name
             self._refresh_branches()
@@ -1570,11 +1851,15 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             self.user_prefs.hud_sight_range_rings = bool(ovly.get("sightRangeRings"))
         if "ringScope" in ovly:
             self.user_prefs.hud_ring_scope = str(ovly.get("ringScope") or "selected")
+        if "astarPaths" in ovly:
+            self.user_prefs.hud_astar_paths = bool(ovly.get("astarPaths"))
 
     def _apply_movie(self, mv: dict[str, Any]) -> None:
         if not isinstance(mv, dict):
             return
         self.movie_header = mv.get("header")
+        if "units" in mv:
+            self.movie_units = copy.deepcopy(list(mv.get("units") or []))
         self.movie_commands = list(mv.get("commands") or [])
         self.movie_checkpoints = checkpoints_list_to_dict(mv.get("checkpoints"))
         self._last_movie_cmd_count = len(self.movie_commands)
@@ -1613,12 +1898,43 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             return
         self._rpc_async("replay.exportMovie", {"path": path})
 
+    @staticmethod
+    def _repopulate_treeview_preserving_view(
+        tree: ttk.Treeview,
+        rows: list[tuple[str, tuple[Any, ...]]],
+    ) -> None:
+        """Rebuilds a Treeview with stable IIDs while preserving yview scroll and selected/focused rows."""
+        prev_children = tree.get_children()
+        prev_y = float(tree.yview()[0]) if prev_children else 0.0
+        prev_sel = tuple(tree.selection())
+        prev_focus = tree.focus()
+
+        tree.delete(*prev_children)
+        seen_iids: set[str] = set()
+        for raw_iid, values in rows:
+            iid = raw_iid
+            if iid in seen_iids:
+                suffix = 2
+                while f"{raw_iid}_{suffix}" in seen_iids:
+                    suffix += 1
+                iid = f"{raw_iid}_{suffix}"
+            seen_iids.add(iid)
+            tree.insert("", "end", iid=iid, values=values)
+
+        still_selected = [iid for iid in prev_sel if tree.exists(iid)]
+        if still_selected:
+            tree.selection_set(still_selected)
+        if prev_focus and tree.exists(prev_focus):
+            tree.focus(prev_focus)
+        if rows:
+            tree.yview_moveto(prev_y)
+
     def _render_memory_tables(self) -> None:
-        self.unit_tree.delete(*self.unit_tree.get_children())
         flt = self.var_mem_filter.get().strip().lower()
         hide_trees = bool(self.var_mem_hide_trees.get())
-        for u in self.last_units:
-            uid = u.get("id", "")
+        unit_rows: list[tuple[str, tuple[Any, ...]]] = []
+        for idx, u in enumerate(self.last_units):
+            uid = u.get("id", idx)
             tag = u.get("tag", "")
             utype = u.get("type", "")
             if hide_trees and (bool(u.get("isTree")) or str(utype).strip().lower() == "tree"):
@@ -1636,29 +1952,180 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
             cd = f"{float(u.get('cooldown', 0.0)):.1f}"
             pos = f"({float(u.get('x', 0)):.0f}, {float(u.get('y', 0)):.0f})"
             sel = "*" if u.get("selected") else ""
-            self.unit_tree.insert("", "end", values=(uid, tag, utype, u.get("team", 0), pos, hp, sh, en, bld, cd, sel))
+            unit_rows.append((f"u_{uid}", (uid, tag, utype, u.get("team", 0), pos, hp, sh, en, bld, cd, sel)))
+        self._repopulate_treeview_preserving_view(self.unit_tree, unit_rows)
 
-        self.team_tree.delete(*self.team_tree.get_children())
-        for t in self.last_teams:
+        team_rows: list[tuple[str, tuple[Any, ...]]] = []
+        for idx, t in enumerate(self.last_teams):
             role = "PLAYER" if t.get("isPlayer") else ("AI" if t.get("isAi") else "NEUTRAL")
             base_t = f"{float(t['aiBaseAccum']):.1f}" if "aiBaseAccum" in t else "-"
             strat_t = f"{float(t['aiStratCooldown']):.1f}" if "aiStratCooldown" in t else "-"
             defeated = str(t.get("aiDefeated", "-")) if "aiDefeated" in t else "-"
-            self.team_tree.insert(
-                "",
-                "end",
-                values=(
-                    t.get("teamId", 0),
-                    role,
-                    f"${float(t.get('credits', 0.0)):.1f}",
-                    t.get("unitCount", 0),
-                    t.get("peakUnits", 0),
-                    t.get("aiDifficulty", 0),
-                    base_t,
-                    strat_t,
-                    defeated,
-                ),
+            tid = t.get("teamId", idx)
+            team_rows.append(
+                (
+                    f"t_{tid}",
+                    (
+                        tid,
+                        role,
+                        f"${float(t.get('credits', 0.0)):.1f}",
+                        t.get("unitCount", 0),
+                        t.get("peakUnits", 0),
+                        t.get("aiDifficulty", 0),
+                        base_t,
+                        strat_t,
+                        defeated,
+                    ),
+                )
             )
+        self._repopulate_treeview_preserving_view(self.team_tree, team_rows)
+
+    def _render_ai_brain_tables(self) -> None:
+        if not hasattr(self, "ai_zones_tree"):
+            return
+        ai_teams = self.last_ai_data.get("aiTeams") or []
+        zone_rows: list[tuple[str, tuple[Any, ...]]] = []
+        group_rows: list[tuple[str, tuple[Any, ...]]] = []
+        atk_total = 0
+        tr_total = 0
+
+        for ai_team in ai_teams:
+            if not isinstance(ai_team, dict):
+                continue
+            tid = int(ai_team.get("teamId", -1))
+            for z in ai_team.get("baseZones") or []:
+                zid = int(z.get("zoneId", 0))
+                pos = f"({float(z.get('x', 0)):.0f}, {float(z.get('y', 0)):.0f}) r{float(z.get('radius', 0)):.0f}"
+                ua = f"YES ({float(z.get('underAttackTimer', 0)):.1f})" if z.get("underAttack") else "no"
+                blds = f"{int(z.get('builders', 0))} ({int(z.get('idleBuilders', 0))})"
+                zone_rows.append(
+                    (
+                        f"aiz_{tid}_{zid}",
+                        (
+                            tid,
+                            zid,
+                            str(z.get("state", "")),
+                            pos,
+                            ua,
+                            str(z.get("targetBuildingType", "") or "-"),
+                            int(z.get("unaffordablePrice", 0)),
+                            blds,
+                            int(z.get("unitCount", 0)),
+                            f"{float(z.get('buildDelay', 0.0)):.1f}",
+                        ),
+                    )
+                )
+            for g in ai_team.get("attackGroups") or []:
+                atk_total += 1
+                gid = int(g.get("zoneId", 0))
+                status = "ATTACK" if g.get("attacking") else ("STAGING" if g.get("staging") else "IDLE")
+                mem = f"{int(g.get('memberCount', 0))}/{int(g.get('desiredSize', 0))}"
+                pos = f"({float(g.get('x', 0)):.0f}, {float(g.get('y', 0)):.0f})"
+                tgt = f"({float(g.get('targetX', 0)):.0f}, {float(g.get('targetY', 0)):.0f})"
+                t_uid = int(g.get("targetUnitId", -1) or -1)
+                if t_uid >= 0:
+                    tgt = f"{tgt} u#{t_uid}"
+                timers = f"w={float(g.get('waitTimer', 0)):.1f} s={float(g.get('stageTimer', 0)):.1f}"
+                group_rows.append(
+                    (
+                        f"aia_{tid}_{gid}",
+                        (tid, "ATTACK", gid, status, mem, pos, tgt, str(g.get("moveType", "")), timers),
+                    )
+                )
+            for g in ai_team.get("transportGroups") or []:
+                tr_total += 1
+                gid = int(g.get("zoneId", 0))
+                status = "READY" if g.get("ready") else "LOADING"
+                mem = f"{int(g.get('memberCount', 0))}/{int(g.get('desiredCount', 0))}"
+                pos = f"({float(g.get('x', 0)):.0f}, {float(g.get('y', 0)):.0f})"
+                tgt = f"({float(g.get('targetX', 0)):.0f}, {float(g.get('targetY', 0)):.0f})"
+                t_uid = int(g.get("targetUnitId", -1) or -1)
+                if t_uid >= 0:
+                    tgt = f"{tgt} u#{t_uid}"
+                group_rows.append((f"ait_{tid}_{gid}", (tid, "TRANSPORT", gid, status, mem, pos, tgt, "-", "-")))
+
+        self._repopulate_treeview_preserving_view(self.ai_zones_tree, zone_rows)
+        self._repopulate_treeview_preserving_view(self.ai_groups_tree, group_rows)
+        self.var_mem_ai_summary.set(
+            f"AI Teams: {len(ai_teams)} | Base Zones: {len(zone_rows)} | "
+            f"Attack Groups: {atk_total} | Transports: {tr_total}"
+        )
+
+    def _render_factory_queues_table(self) -> None:
+        if not hasattr(self, "factory_tree"):
+            return
+        flt = self.var_mem_filter.get().strip().lower()
+        rows: list[tuple[str, tuple[Any, ...]]] = []
+        total_queued = 0
+        for u in self.last_detailed_units:
+            fac = u.get("factory")
+            if not isinstance(fac, dict):
+                continue
+            uid = u.get("id", "")
+            utype = str(u.get("type", ""))
+            if flt and flt not in f"{uid} {utype}".lower():
+                continue
+            q_items = fac.get("queue") or []
+            q_count = sum(int(item.get("count", 1) or 1) for item in q_items if isinstance(item, dict))
+            total_queued += q_count
+            parts: list[str] = []
+            for item in q_items:
+                if not isinstance(item, dict):
+                    continue
+                nm = str(item.get("unitType") or item.get("actionId") or "?")
+                cnt = int(item.get("count", 1) or 1)
+                prog = float(item.get("progress", 0.0) or 0.0)
+                parts.append(f"{nm} x{cnt} ({prog * 100.0:.0f}%)" if prog > 0.0 else f"{nm} x{cnt}")
+            act = f"{float(fac.get('activeProgress', 0.0) or 0.0) * 100.0:.0f}%" if q_items else "-"
+            rx, ry = fac.get("rallyX"), fac.get("rallyY")
+            rally_str = f"({float(rx):.0f}, {float(ry):.0f})" if rx is not None and ry is not None else "-"
+            pos = f"({float(u.get('x', 0)):.0f}, {float(u.get('y', 0)):.0f})"
+            rows.append(
+                (f"fq_{uid}", (uid, utype, u.get("team", 0), pos, act, q_count, ", ".join(parts) or "(idle)", rally_str))
+            )
+        self._repopulate_treeview_preserving_view(self.factory_tree, rows)
+        self.var_mem_factory_summary.set(f"Factories: {len(rows)} | Total Queued Units: {total_queued}")
+
+    def _render_triggers_table(self) -> None:
+        if not hasattr(self, "triggers_tree"):
+            return
+        data = self.last_triggers_data
+        has_me = bool(data.get("hasMissionEngine", False))
+        is_skirm = bool(data.get("isSkirmish", False))
+        raw_surv = data.get("survival")
+        surv: dict[str, Any] = raw_surv if isinstance(raw_surv, dict) else {}
+        surv_str = (
+            f"Wave {surv.get('waveNumber', 0)} (t={float(surv.get('waveTimer', 0.0)):.1f})"
+            if surv.get("active")
+            else "Inactive"
+        )
+        rows: list[tuple[str, tuple[Any, ...]]] = []
+        for idx, tr in enumerate(data.get("triggers") or []):
+            if not isinstance(tr, dict):
+                continue
+            tid = str(tr.get("id", idx))
+            rows.append(
+                (
+                    f"trg_{tid}_{idx}",
+                    (
+                        tid,
+                        str(tr.get("name", "")),
+                        str(tr.get("type", "")),
+                        tr.get("team", -1),
+                        "YES" if tr.get("activated") else "no",
+                        "YES" if tr.get("repeat") else "no",
+                        f"{int(tr.get('warmupMs', 0))}ms",
+                        f"{int(tr.get('delayMs', 0))}ms",
+                        f"{int(tr.get('timerMs', 0))}ms",
+                        str(tr.get("text", "")),
+                    ),
+                )
+            )
+        self._repopulate_treeview_preserving_view(self.triggers_tree, rows)
+        self.var_mem_triggers_summary.set(
+            f"Mission Engine: {'Yes' if has_me else 'No'} | Skirmish: {'Yes' if is_skirm else 'No'} | "
+            f"Survival: {surv_str} | Triggers: {len(rows)}"
+        )
 
     def close(self) -> None:
         if self._closing:
@@ -1667,6 +2134,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Li
         self._closing = True
         self._launch_poll_cancel.set()
         self._opt_cancel_event.set()
+        self._seed_cancel_event.set()
         self._disconnect()
         self._ui_handlers.clear()
         try:

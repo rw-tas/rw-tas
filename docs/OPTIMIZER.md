@@ -1,6 +1,6 @@
 # RW-TAS Automated Micro/Macro Optimizer Guide
 
-The RW-TAS Optimizer (`companion/optimizer.py`, `scripts/run-optimizer.ps1`, and the **Optimizer** tab in TAStudio Companion) automatically tests timing, coordinate, target, or custom scripted command variations against a live Rusted Warfare instance via WebSocket IPC and selects the highest-scoring sequence.
+The RW-TAS Optimizer, Closed-Loop Reactive Script Compiler, and Parallel Seed Hunter (`companion/optimizer.py`, `companion/scripting.py`, `companion/seed_hunter.py`, `scripts/run-optimizer.ps1`, `scripts/hunt-seeds.ps1`, and the **Optimizer**, **Seed Hunter**, and **Python Scripting & Macros** tabs in TAStudio Companion) automate timing, coordinate, target, closed-loop reactive policy, and RNG seed searches against live Rusted Warfare instances via WebSocket IPC.
 
 ---
 
@@ -79,11 +79,30 @@ The RW-TAS Optimizer (`companion/optimizer.py`, `scripts/run-optimizer.ps1`, and
 ```
 *(On Linux / Steam Deck, run `./scripts/run-optimizer.sh` with the equivalent `--cmd-indices`, `--workers`, and `--base-port` flags.)*
 
-### C. Built-In Sandboxed Script & Optimizer IDE (No Reference Sheet Needed)
-In TAStudio Companion's **Python Scripting & Macros** tab (`companion/script_ide.py`), you can write both **Macro** scripts and **Convention-Based Optimizer** scripts (auto-detected when you define `PARAMS` and `def build(params, ctx):`) with:
-- Live autocomplete (`ctx.`, `m.`, `u["`, `state["`, `Ctrl+Space`), inline parameter calltips, syntax highlighting, line numbers, and a collapsible **Live Units & API Reference** sidebar (click to insert live unit IDs and `(x, y)` coordinates).
-- Ready-to-use templates (including **Optimizer: Heavy Tank Route + Kite Tank**).
-- **Static AST Sandbox Safety:** Parsing/editing never executes code, and running blocks unsafe imports (`os`, `sys`, `subprocess`, `socket`, etc.), file/network access (`open`), dunder escapes (`__class__`, `__subclasses__`), and forbidden builtins before execution.
+### C. Built-In Sandboxed Reactive Script Compiler & Policy Optimizer IDE (No Reference Sheet Needed)
+In TAStudio Companion's **Python Scripting & Macros** tab (`companion/script_ide.py`), the editor automatically detects four script modes:
+1. **`[Macro]` (Open-Loop Batch Builder):** Uses `ctx.move`, `ctx.attack_move`, `ctx.attack_unit`, `ctx.build`, `ctx.repair`, `ctx.reclaim`, `ctx.patrol`, `ctx.guard`, `ctx.follow`, `ctx.load_into`, `ctx.load_up`, `ctx.queue_action`, `ctx.cancel_action`, `ctx.attack_mode`, `ctx.rally`, `ctx.stop` (all waypoint verbs support `replace=True`).
+2. **`[Reactive Macro]` (Closed-Loop Compiler -> `.rwtas`):** Uses live-stepping helpers (`ctx.step(n)`, `ctx.advance_until(pred, max_ticks=...)`, `ctx.wait_for_credits(amount)`, `ctx.wait_for_spawn(unit_type)`) together with per-tick cached read-only intel (`ctx.units(include_details=True)`, `ctx.teams()`, `ctx.team_info()`, `ctx.map(include_intel=True)`, `ctx.ai()`, `ctx.projectiles()`, `ctx.triggers()`, `ctx.actions()`, `ctx.movie_commands()`). Clicking **Compile Reactive -> .rwtas** steps RW deterministically and writes the captured tick-stamped commands straight into your `.rwtas` timeline (Undo-wired and 100% vanilla `.replay` exportable).
+3. **`[Optimizer]` (Open-Loop Convention Script):** Defines `PARAMS = [...]` and `def build(params, ctx):` (plus optional `def score(m):`, `def prune_if(m) -> bool:`, and `CONFIG`).
+4. **`[Optimizer (Closed-Loop)]` (Reactive Policy Search):** Defines `PARAMS = [...]` and `def run(params, ctx):` (plus optional `def score(m):` and `def prune_if(m) -> bool:`). Each trial rewinds to `baseline_tick`, runs your reactive policy live, captures the resulting `.rwtas` commands, and evaluates the outcome — including across `2..8` parallel silent workers via the Script IDE **`Workers:`** selector, with **Apply Best** and **Save Best as Branch**.
 
-### D. Standalone Python Script Search (`TasScriptContext` + `TasOptimizer`)
+Editor safeguards & ergonomics:
+- Live autocomplete (`ctx.`, `m.`, `u["`, `state["`, `Ctrl+Space`), inline parameter calltips, syntax highlighting, line numbers, remembered `last_script_dir`, built-in templates for all 4 modes, and a collapsible **Live Units & API Reference** sidebar (`excludeTrees=True`, click to insert live unit IDs and `(x, y)` coordinates).
+- **Two-Layer Sandbox Safety:** Parsing/editing never executes code; running blocks unsafe imports (`os`, `sys`, `subprocess`, `socket`, etc.), file/network access (`open`), `str.format` / `str.format_map`, dunder escapes, and forbidden builtins, injects a deterministic seeded `random`, and enforces `sys.settrace` step/tick/wall-clock limits with instant **Stop** cancellation.
+
+### D. Parallel Seed Hunter (Deterministic AI & RNG Manipulation)
+Use the **Seed Hunter** tab in TAStudio Companion (`companion/seed_hunter.py`, `companion/ui/seed_hunter_mixin.py`) or the CLI wrappers (`scripts/hunt-seeds.ps1` / `scripts/hunt-seeds.sh`) to hold a fixed `.rwtas` opening (or closed-loop reactive script) constant and sweep candidate `initialSeed` values (`"1000..1050"`, `"1, 5, 42"`, or `"random:30"`) across `1..8` parallel silent workers:
+
+```powershell
+# Sweep 50 seeds across 4 silent workers targeting weak/slow enemy AI openings:
+.\scripts\hunt-seeds.ps1 -Seeds "1000..1049" -Movie runs\opening.rwtas -EvalTick 1800 -Objective ai_weakness -Workers 4 -Report logs\seed_hunt.json
+
+# Speedrun Victory seed hunt with Auto-Cutoff across 4 workers:
+.\scripts\hunt-seeds.ps1 -Seeds "random:40" -Movie runs\opening.rwtas -AutoCutoff -Objective victory_igt -Workers 4
+```
+
+- **Built-In Seed Objectives:** `ai_weakness` (leverages `memory.ai` base zones, idle builders, unaffordable targets, and attack-group staging/wait timers), `victory_igt`, `combat_advantage`, and `economy` (plus custom Python `score(m)` functions via `SeedHunter`).
+- **TAStudio Integration:** Results stream into a live-ranked table (`Seed`, `Score`, `Outcome/Tick`, `Credits`, `Army P/E`, `AI Summary`) with one-click **Apply Seed to Timeline** (cross-seed Undo-wired), **Save Seed as Branch** (preserving unit tags & checkpoints), and **Export Report JSON**.
+
+### E. Standalone Python Script Search (`TasScriptContext` + `TasOptimizer`)
 See [example_optimizer.py](../companion/examples/example_optimizer.py) for a complete standalone template using `make_script_builder(...)`, `IntRange`, `FloatRange`, `Choice`, and custom `objective(metrics: EvalMetrics) -> float` functions.

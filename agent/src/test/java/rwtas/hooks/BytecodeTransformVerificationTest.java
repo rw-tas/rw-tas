@@ -184,6 +184,28 @@ class BytecodeTransformVerificationTest {
         try (URLClassLoader loader = new URLClassLoader(urls, getClass().getClassLoader())) {
             assertTrue(rwtas.bridge.EngineBridge.ensureInitialized(loader),
                     "EngineBridge failed to resolve one or more Rw115Mappings symbols against game-lib.jar");
+
+            // Verify EVERY declared static Class/Field/Method/Constructor handle in RwHandles is bound (non-null)
+            Class<?> handlesClass = Class.forName("rwtas.bridge.RwHandles");
+            int checkedHandles = 0;
+            for (java.lang.reflect.Field f : handlesClass.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    continue;
+                }
+                Class<?> ft = f.getType();
+                if (ft == Class.class
+                        || ft == java.lang.reflect.Field.class
+                        || ft == java.lang.reflect.Method.class
+                        || ft == java.lang.reflect.Constructor.class) {
+                    f.setAccessible(true);
+                    assertNotNull(
+                            f.get(null),
+                            "RwHandles." + f.getName() + " was left null after ensureInitialized(game-lib.jar)");
+                    checkedHandles++;
+                }
+            }
+            assertTrue(checkedHandles >= 300,
+                    "Expected >= 300 bound RwHandles reflection symbols, got " + checkedHandles);
         }
     }
 

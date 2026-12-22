@@ -253,7 +253,13 @@ public final class EngineHooks {
         EngineBridge.resetLastTickDelta(gameLogic, cfg.getFixedTickDt());
         EngineBridge.enforceSynchronousPathfinding(gameLogic);
         EngineBridge.resetPathRequestIdCounter();
-        EngineBridge.syncUnlockedAiDifficulty(gameLogic);
+        if (cfg.getAiDifficulty() != null) {
+            int aiDiff = cfg.getAiDifficulty().intValue();
+            EngineBridge.setSettingsAiDifficulty(gameLogic, aiDiff);
+            EngineBridge.syncUnlockedAiDifficulty(gameLogic, aiDiff);
+        } else {
+            EngineBridge.syncUnlockedAiDifficulty(gameLogic);
+        }
         EngineBridge.syncTeamUnitCaps();
 
         if (cfg.isAutoDismissBriefing()) {
@@ -344,8 +350,14 @@ public final class EngineHooks {
      */
     public static void onSettingsLoaded(Object settingsEngine) {
         TasRuntime rt = TasRuntime.get();
-        if (rt.getConfig().isEnabled() && rt.getConfig().isForceWindowed()) {
+        if (!rt.getConfig().isEnabled()) {
+            return;
+        }
+        if (rt.getConfig().isForceWindowed()) {
             EngineBridge.forceWindowedOnSettings(settingsEngine);
+        }
+        if (rt.getConfig().getAiDifficulty() != null) {
+            EngineBridge.setAiDifficultyOnSettings(settingsEngine, rt.getConfig().getAiDifficulty().intValue());
         }
     }
 

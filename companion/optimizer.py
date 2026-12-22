@@ -25,7 +25,7 @@ from typing import Any, Protocol
 
 from .rwtas_client import RwTasClient
 from .rwtas_format import RwtasMovie, load_rwtas_file, save_rwtas_file
-from .scripting import TasScriptContext
+from .scripting import TasScriptContext, _ReactiveTrialStop
 
 # ---------------------------------------------------------------------------
 # Parameter Space Specifications
@@ -196,6 +196,7 @@ class EvalMetrics:
     all_units: list[dict[str, Any]] = field(default_factory=list)
     teams: list[dict[str, Any]] = field(default_factory=list)
     state: dict[str, Any] = field(default_factory=dict)
+    ai: dict[str, Any] = field(default_factory=dict)
     eval_elapsed_ms: float = 0.0
     timed_out: bool = False
     pruned_at_cutoff: bool = False
@@ -208,6 +209,7 @@ class EvalMetrics:
         teams: list[dict[str, Any]],
         player_team: int | None = None,
         eval_elapsed_ms: float = 0.0,
+        ai: dict[str, Any] | None = None,
     ) -> EvalMetrics:
         p_team = int(
             state.get("playerTeamId", state.get("playerTeam", 0))
@@ -230,14 +232,16 @@ class EvalMetrics:
                 p_units.append(u)
                 p_hp += hp
                 p_max_hp += max_hp
-            elif t >= 0:
-                e_units.append(u)
-                e_hp += hp
-                e_max_hp += max_hp
+            else:
+                is_enemy = bool(u["isEnemy"]) if "isEnemy" in u else (t >= 0 and t != p_team)
+                if is_enemy:
+                    e_units.append(u)
+                    e_hp += hp
+                    e_max_hp += max_hp
 
         p_credits = 0.0
         for tm in teams:
-            if int(tm.get("id", -1)) == p_team:
+            if int(tm.get("teamId", tm.get("id", -1))) == p_team:
                 p_credits = float(tm.get("credits", 0.0))
                 break
 
@@ -259,6 +263,7 @@ class EvalMetrics:
             all_units=list(units),
             teams=list(teams),
             state=dict(state),
+            ai=dict(ai) if isinstance(ai, dict) else {},
             eval_elapsed_ms=float(eval_elapsed_ms),
         )
 
@@ -271,7 +276,33 @@ class EvalMetrics:
 
 
 ObjectiveFn = Callable[[EvalMetrics], float]
+PruneFn = Callable[[EvalMetrics], bool]
 CandidateBuilderFn = Callable[[ParamDict, list[dict[str, Any]]], list[dict[str, Any]]]
+ReactiveRunnerFn = Callable[[ParamDict, TasScriptContext], None]
+
+
+def _canonical_cmd_key(cmd: dict[str, Any]) -> str:
+    cleaned = {k: v for k, v in cmd.items() if k not in ("seq", "record")}
+    return json.dumps(cleaned, sort_keys=True, separators=(",", ":"))
+
+
+def compute_earliest_diff_tick(
+    base_commands: Sequence[dict[str, Any]],
+    candidate_commands: Sequence[dict[str, Any]],
+) -> int | None:
+    """Returns the earliest tick where `candidate_commands` differs from `base_commands`, or `None` if identical."""
+    base_by_tick: dict[int, list[str]] = {}
+    cand_by_tick: dict[int, list[str]] = {}
+    for c in base_commands:
+        t = max(0, int(c.get("tick", 0)))
+        base_by_tick.setdefault(t, []).append(_canonical_cmd_key(c))
+    for c in candidate_commands:
+        t = max(0, int(c.get("tick", 0)))
+        cand_by_tick.setdefault(t, []).append(_canonical_cmd_key(c))
+    for t in sorted(set(base_by_tick.keys()) | set(cand_by_tick.keys())):
+        if base_by_tick.get(t, []) != cand_by_tick.get(t, []):
+            return t
+    return None
 
 
 def obj_damage_dealt(baseline_enemy_hp: float = 0.0) -> ObjectiveFn:
@@ -621,6 +652,44 @@ class TasClientProtocol(Protocol):
     def get_teams(self) -> dict[str, Any]: ...
 
 
+class TasIntelClientProtocol(TasClientProtocol, Protocol):
+    """Extended v1.3 read-only intel & overlay IPC surface satisfied by `RwTasClient`."""
+
+    def get_units(
+        self,
+        team: int | None = ...,
+        selected_only: bool = ...,
+        limit: int = ...,
+        exclude_trees: bool = ...,
+        include_details: bool = ...,
+    ) -> dict[str, Any]: ...
+    def get_map(
+        self,
+        max_grid_dim: int | None = ...,
+        include_intel: bool = ...,
+    ) -> dict[str, Any]: ...
+    def get_ai(self, team: int | None = ...) -> dict[str, Any]: ...
+    def get_projectiles(self, team: int | None = ..., limit: int = ...) -> dict[str, Any]: ...
+    def get_triggers(self) -> dict[str, Any]: ...
+    def get_actions(
+        self,
+        *,
+        unit_id: int | None = ...,
+        unit_type: str | None = ...,
+        team: int | None = ...,
+    ) -> dict[str, Any]: ...
+    def set_overlay_config(
+        self,
+        *,
+        waypoint_overlay: bool | None = ...,
+        lookahead_ticks: int | None = ...,
+        attack_range_rings: bool | None = ...,
+        sight_range_rings: bool | None = ...,
+        ring_scope: str | None = ...,
+        astar_paths: bool | None = ...,
+    ) -> dict[str, Any]: ...
+
+
 class TasOptimizer:
     """Drives deterministic candidate sweeps against a live RW-TAS agent via IPC."""
 
@@ -636,8 +705,15 @@ class TasOptimizer:
         stop_on_victory: bool = False,
         auto_cutoff: bool = False,
         max_eval_ticks: int = 30000,
+        *,
+        prune_fn: PruneFn | None = None,
+        prune_interval: int = 120,
+        min_modified_tick: int | None = None,
     ) -> None:
-        self.baseline_tick = max(0, int(baseline_tick))
+        raw_base = max(0, int(baseline_tick))
+        if min_modified_tick is not None:
+            raw_base = min(raw_base, max(0, int(min_modified_tick)))
+        self.baseline_tick = raw_base
         self.max_eval_ticks = max(1, int(max_eval_ticks))
         if eval_tick is None or int(eval_tick) <= 0:
             self.eval_tick: int | None = None
@@ -654,6 +730,8 @@ class TasOptimizer:
         self.player_team = player_team
         self.seek_timeout_s = max(1.0, float(seek_timeout_s))
         self.poll_interval_s = float(poll_interval_s)
+        self.prune_fn: PruneFn | None = prune_fn
+        self.prune_interval = max(1, int(prune_interval))
 
         self._trial_counter: int = 0
         self._best_victory_tick: int | None = None
@@ -753,6 +831,70 @@ class TasOptimizer:
         self._cancel_seek_if_supported()
         return self.client.get_state(), True
 
+    def _get_units_compat(self, limit: int = 1000, exclude_trees: bool = True) -> list[dict[str, Any]]:
+        fn: Any = self.client.get_units
+        try:
+            res = fn(limit=limit, exclude_trees=exclude_trees)
+        except TypeError:
+            res = fn(limit=limit)
+        return list(res.get("units", []))
+
+    def _get_ai_if_supported(self) -> dict[str, Any]:
+        fn = getattr(self.client, "get_ai", None)
+        if callable(fn):
+            try:
+                res = fn()
+                if isinstance(res, dict):
+                    return res
+            except Exception:
+                pass
+        return {}
+
+    def _capture_metrics(self, state: dict[str, Any], elapsed_ms: float) -> EvalMetrics:
+        units = self._get_units_compat(limit=1000, exclude_trees=True)
+        teams = list(self.client.get_teams().get("teams", []))
+        ai = self._get_ai_if_supported()
+        return EvalMetrics.from_live_telemetry(
+            state=state,
+            units=units,
+            teams=teams,
+            player_team=self.player_team,
+            eval_elapsed_ms=elapsed_ms,
+            ai=ai,
+        )
+
+    def _pin_baseline_snapshot(self, cancel_event: threading.Event | None = None) -> None:
+        self._seek_compat(
+            self.baseline_tick,
+            force_reload=True,
+            reload_before_tick=self.baseline_tick,
+            stop_on_outcome=False,
+        )
+        st_base, timed_out_base = self._wait_for_seek_complete(self.baseline_tick, cancel_event=cancel_event)
+        if (
+            not timed_out_base
+            and not self._is_cancelled(cancel_event)
+            and int(st_base.get("tick", -1)) == self.baseline_tick
+        ):
+            self._capture_greenzone_if_supported()
+
+    def _ensure_safe_baseline_for_commands(
+        self,
+        commands: Sequence[dict[str, Any]],
+        cancel_event: threading.Event | None = None,
+    ) -> int:
+        """Guards `baseline_tick <= min_modified_tick` so trials never evict their own pinned baseline Greenzone."""
+        diff_tick = compute_earliest_diff_tick(self.base_commands, commands)
+        if diff_tick is not None and diff_tick < self.baseline_tick:
+            new_base = max(0, int(diff_tick))
+            self.baseline_tick = new_base
+            if new_base > 0:
+                self.client.replace_all_commands(
+                    self.base_commands, increment_rerecord=False, auto_resync=False
+                )
+                self._pin_baseline_snapshot(cancel_event=cancel_event)
+        return self.baseline_tick
+
     def prepare_baseline(self, cancel_event: threading.Event | None = None) -> EvalMetrics:
         """Dismisses mission modals, ensures PLAYBACK mode, pins exact Greenzone @ baseline_tick, and scores baseline."""
         self._dismiss_modal_if_supported()
@@ -760,52 +902,244 @@ class TasOptimizer:
         if self._movie_mode(st) != "PLAYBACK":
             self.client.set_movie_mode("PLAYBACK")
         self.client.replace_all_commands(self.base_commands, increment_rerecord=False, auto_resync=False)
-        self._seek_compat(self.baseline_tick, force_reload=True, stop_on_outcome=False)
-        st_base, timed_out_base = self._wait_for_seek_complete(self.baseline_tick, cancel_event=cancel_event)
-        if (
-            not timed_out_base
-            and (cancel_event is None or not cancel_event.is_set())
-            and int(st_base.get("tick", -1)) == self.baseline_tick
-        ):
-            self._capture_greenzone_if_supported()
-        metrics = self._run_eval_to_target(self.base_commands, cancel_event=cancel_event)
+        self._pin_baseline_snapshot(cancel_event=cancel_event)
+        metrics = self._run_eval_to_target(self.base_commands, cancel_event=cancel_event, allow_prune=False)
         if self.auto_cutoff and metrics.victory:
             self._best_victory_tick = metrics.tick
         return metrics
+
+    def _seek_and_evaluate_chunks(
+        self,
+        target: int,
+        *,
+        start_tick: int,
+        force_first_reload: bool,
+        reload_before_tick: int,
+        had_cutoff: bool,
+        t0: float,
+        cancel_event: threading.Event | None,
+        allow_prune: bool,
+    ) -> EvalMetrics:
+        prune_fn = self.prune_fn if allow_prune else None
+        if prune_fn is None:
+            self._seek_compat(
+                target,
+                force_reload=force_first_reload,
+                reload_before_tick=reload_before_tick if force_first_reload else None,
+                stop_on_outcome=self.stop_on_victory,
+            )
+            st, timed_out = self._wait_for_seek_complete(target, cancel_event=cancel_event)
+            metrics = self._capture_metrics(st, (time.perf_counter() - t0) * 1000.0)
+            metrics.timed_out = timed_out
+            metrics.pruned_at_cutoff = bool(
+                had_cutoff and not metrics.victory and not timed_out and metrics.tick >= target
+            )
+            return metrics
+
+        cur = start_tick
+        first = True
+        while True:
+            next_tick = min(target, cur + self.prune_interval) if cur < target else target
+            use_reload = force_first_reload and first
+            first = False
+            self._seek_compat(
+                next_tick,
+                force_reload=use_reload,
+                reload_before_tick=reload_before_tick if use_reload else None,
+                stop_on_outcome=self.stop_on_victory,
+            )
+            st, timed_out = self._wait_for_seek_complete(next_tick, cancel_event=cancel_event)
+            metrics = self._capture_metrics(st, (time.perf_counter() - t0) * 1000.0)
+            metrics.timed_out = timed_out
+            if timed_out or self._is_cancelled(cancel_event) or metrics.victory or metrics.defeat:
+                return metrics
+            if bool(prune_fn(metrics)):
+                metrics.pruned_at_cutoff = True
+                return metrics
+            if metrics.tick >= target:
+                metrics.pruned_at_cutoff = bool(had_cutoff and not metrics.victory)
+                return metrics
+            cur = max(metrics.tick, next_tick)
 
     def _run_eval_to_target(
         self,
         commands: list[dict[str, Any]],
         cancel_event: threading.Event | None = None,
+        *,
+        allow_prune: bool = True,
     ) -> EvalMetrics:
         t0 = time.perf_counter()
         target = self._effective_target_tick()
         had_cutoff = self.auto_cutoff and self._best_victory_tick is not None and target == self._best_victory_tick
         self._dismiss_modal_if_supported()
+        safe_base = self._ensure_safe_baseline_for_commands(commands, cancel_event=cancel_event)
         self.client.replace_all_commands(commands, increment_rerecord=False, auto_resync=False)
-        self._seek_compat(
+        metrics = self._seek_and_evaluate_chunks(
             target,
-            force_reload=True,
-            reload_before_tick=self.baseline_tick,
-            stop_on_outcome=self.stop_on_victory,
+            start_tick=safe_base,
+            force_first_reload=True,
+            reload_before_tick=safe_base,
+            had_cutoff=had_cutoff,
+            t0=t0,
+            cancel_event=cancel_event,
+            allow_prune=allow_prune,
         )
-        st, timed_out = self._wait_for_seek_complete(target, cancel_event=cancel_event)
-        units = list(self.client.get_units(limit=1000).get("units", []))
-        teams = list(self.client.get_teams().get("teams", []))
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        metrics = EvalMetrics.from_live_telemetry(
-            state=st,
-            units=units,
-            teams=teams,
-            player_team=self.player_team,
-            eval_elapsed_ms=elapsed_ms,
-        )
-        metrics.timed_out = timed_out
-        metrics.pruned_at_cutoff = bool(had_cutoff and not metrics.victory and not timed_out and metrics.tick >= target)
         if self.auto_cutoff and metrics.victory:
             if self._best_victory_tick is None or metrics.tick < self._best_victory_tick:
                 self._best_victory_tick = metrics.tick
         return metrics
+
+    def _make_reactive_prune_hook(self, t0: float) -> Callable[[TasScriptContext], None] | None:
+        prune_fn = self.prune_fn
+        if prune_fn is None:
+            return None
+
+        def _hook(ctx: TasScriptContext) -> None:
+            st = ctx.live_state()
+            units = ctx.units(alive_only=False, exclude_trees=True)
+            teams = ctx.teams()
+            ai_data: dict[str, Any] = {}
+            if callable(getattr(self.client, "get_ai", None)):
+                try:
+                    ai_data = {"tick": int(st.get("tick", 0)), "aiTeams": ctx.ai()}
+                except Exception:
+                    ai_data = {}
+            mid = EvalMetrics.from_live_telemetry(
+                state=st,
+                units=units,
+                teams=teams,
+                player_team=self.player_team,
+                eval_elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                ai=ai_data,
+            )
+            if bool(prune_fn(mid)):
+                mid.pruned_at_cutoff = True
+                raise _ReactiveTrialStop(pruned=True, metrics=mid)
+
+        return _hook
+
+    def _run_reactive_eval(
+        self,
+        params: ParamDict,
+        reactive_fn: ReactiveRunnerFn,
+        *,
+        default_team: int = 0,
+        keep_base_commands: bool = True,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[EvalMetrics, list[dict[str, Any]]]:
+        t0 = time.perf_counter()
+        target = self._effective_target_tick()
+        had_cutoff = self.auto_cutoff and self._best_victory_tick is not None and target == self._best_victory_tick
+        self._dismiss_modal_if_supported()
+
+        init_cmds = (
+            copy.deepcopy(self.base_commands)
+            if keep_base_commands
+            else [copy.deepcopy(c) for c in self.base_commands if int(c.get("tick", 0)) < self.baseline_tick]
+        )
+        self.client.replace_all_commands(init_cmds, increment_rerecord=False, auto_resync=False)
+        self._seek_compat(
+            self.baseline_tick,
+            force_reload=True,
+            reload_before_tick=self.baseline_tick,
+            stop_on_outcome=False,
+        )
+        st_base, timed_out_base = self._wait_for_seek_complete(self.baseline_tick, cancel_event=cancel_event)
+        if timed_out_base or self._is_cancelled(cancel_event):
+            m_abort = self._capture_metrics(st_base, (time.perf_counter() - t0) * 1000.0)
+            m_abort.timed_out = timed_out_base
+            return m_abort, init_cmds
+
+        ctx = TasScriptContext(
+            client=self.client,
+            default_team=default_team,
+            reactive_mode=True,
+            max_live_ticks=max(1, target - self.baseline_tick),
+            timeout_s=self.seek_timeout_s,
+            cancel_event=cancel_event,
+            poll_interval_s=self.poll_interval_s,
+            base_commands=init_cmds,
+            stop_at_tick=target,
+            stop_on_outcome=self.stop_on_victory,
+            step_hook=self._make_reactive_prune_hook(t0),
+        )
+        pruned_metrics: EvalMetrics | None = None
+        stopped_by_signal = False
+        try:
+            reactive_fn(dict(params), ctx)
+        except _ReactiveTrialStop as stop:
+            stopped_by_signal = True
+            if stop.pruned and isinstance(stop.metrics, EvalMetrics):
+                pruned_metrics = stop.metrics
+
+        ctx.flush()
+        all_cmds = copy.deepcopy(init_cmds) + ctx.get_compiled_commands()
+        all_cmds.sort(key=lambda c: (int(c.get("tick", 0)), int(c.get("seq", 0))))
+
+        if pruned_metrics is not None:
+            return pruned_metrics, all_cmds
+
+        st_now = self.client.get_state()
+        cur_tick = int(st_now.get("tick", self.baseline_tick))
+        if (
+            not stopped_by_signal
+            and not self._is_cancelled(cancel_event)
+            and cur_tick < target
+            and not (self.stop_on_victory and (st_now.get("victory") or st_now.get("defeat")))
+        ):
+            metrics = self._seek_and_evaluate_chunks(
+                target,
+                start_tick=cur_tick,
+                force_first_reload=False,
+                reload_before_tick=cur_tick,
+                had_cutoff=had_cutoff,
+                t0=t0,
+                cancel_event=cancel_event,
+                allow_prune=True,
+            )
+        else:
+            metrics = self._capture_metrics(st_now, (time.perf_counter() - t0) * 1000.0)
+            metrics.pruned_at_cutoff = bool(had_cutoff and not metrics.victory and metrics.tick >= target)
+
+        if self.auto_cutoff and metrics.victory:
+            if self._best_victory_tick is None or metrics.tick < self._best_victory_tick:
+                self._best_victory_tick = metrics.tick
+        return metrics, all_cmds
+
+    def evaluate_reactive_candidate(
+        self,
+        params: ParamDict,
+        reactive_fn: ReactiveRunnerFn,
+        objective: ObjectiveFn,
+        *,
+        default_team: int = 0,
+        keep_base_commands: bool = True,
+        cancel_event: threading.Event | None = None,
+    ) -> TrialResult:
+        key = _param_key(params)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+
+        metrics, cmds = self._run_reactive_eval(
+            dict(params),
+            reactive_fn,
+            default_team=default_team,
+            keep_base_commands=keep_base_commands,
+            cancel_event=cancel_event,
+        )
+        score = float(objective(metrics))
+        self._trial_counter += 1
+        res = TrialResult(
+            trial_index=self._trial_counter,
+            params=dict(params),
+            score=score,
+            metrics=metrics,
+            commands=cmds,
+            elapsed_ms=metrics.eval_elapsed_ms,
+        )
+        self._cache[key] = res
+        return res
 
     def evaluate_candidate(
         self,
@@ -863,11 +1197,64 @@ class TasOptimizer:
     # Search Strategies
     # ------------------------------------------------------------------
 
+    def _dispatch_search_strategy(
+        self,
+        strat: str,
+        param_space: Sequence[ParamSpec],
+        max_trials: int,
+        seed: int,
+        initial_params: ParamDict | None,
+        max_rounds: int | None,
+        shrink_factor: float,
+        population_size: int | None,
+        generations: int | None,
+        elite_count: int | None,
+        mutation_rate: float,
+        trials: list[TrialResult],
+        cancel_event: threading.Event | None,
+        eval_fn: Callable[[ParamDict], TrialResult | None],
+    ) -> bool:
+        if strat == "grid":
+            self._search_grid(param_space, max_trials, trials, cancel_event, eval_fn)
+            return False
+        if strat == "random":
+            return self._search_random(param_space, max_trials, seed, trials, cancel_event, eval_fn)
+        if strat in ("coordinate_descent", "hill_climb", "coord"):
+            self._search_coordinate_descent(
+                param_space,
+                max_trials,
+                seed,
+                initial_params,
+                max_rounds,
+                shrink_factor,
+                trials,
+                cancel_event,
+                eval_fn,
+            )
+            return False
+        if strat in ("evolutionary", "evo", "ga"):
+            return self._search_evolutionary(
+                param_space,
+                max_trials,
+                seed,
+                initial_params,
+                population_size,
+                generations,
+                elite_count,
+                mutation_rate,
+                trials,
+                cancel_event,
+                eval_fn,
+            )
+        raise ValueError(
+            f"Unknown search strategy '{strat}'. Expected: grid, random, coordinate_descent, evolutionary"
+        )
+
     def run_search(
         self,
         strategy: str,
         param_space: Sequence[ParamSpec],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int = 30,
         seed: int = 42,
@@ -881,7 +1268,17 @@ class TasOptimizer:
         cancel_event: threading.Event | None = None,
         on_trial: Callable[[TrialResult, TrialResult], None] | None = None,
         evaluate_baseline: bool = True,
+        *,
+        reactive_runner: ReactiveRunnerFn | None = None,
+        default_team: int = 0,
+        keep_base_commands: bool = True,
+        prune_fn: PruneFn | None = None,
     ) -> OptimizationResult:
+        if builder is None and reactive_runner is None:
+            raise ValueError("run_search requires either `builder` or `reactive_runner`")
+        if prune_fn is not None:
+            self.prune_fn = prune_fn
+
         strat = strategy.strip().lower()
         t_start = time.perf_counter()
         self._trial_counter = 0
@@ -902,63 +1299,50 @@ class TasOptimizer:
 
         def _eval(p: ParamDict) -> TrialResult | None:
             nonlocal best, cancelled
-            if cancel_event is not None and cancel_event.is_set():
+            if self._is_cancelled(cancel_event):
                 cancelled = True
                 return None
             if len(trials) >= max_trials:
                 return None
-            key = _param_key(p)
-            was_cached = key in self._cache
-            res = self.evaluate_candidate(p, builder, objective, cancel_event=cancel_event)
+            was_cached = _param_key(p) in self._cache
+            if reactive_runner is not None:
+                res = self.evaluate_reactive_candidate(
+                    p,
+                    reactive_runner,
+                    objective,
+                    default_team=default_team,
+                    keep_base_commands=keep_base_commands,
+                    cancel_event=cancel_event,
+                )
+            else:
+                assert builder is not None
+                res = self.evaluate_candidate(p, builder, objective, cancel_event=cancel_event)
             if not was_cached:
                 trials.append(res)
                 if best is None or res.score > best.score:
                     best = res
                 if on_trial is not None:
                     on_trial(res, best)
-            if cancel_event is not None and cancel_event.is_set():
-                cancelled = True
+            cancelled = cancelled or self._is_cancelled(cancel_event)
             return res
 
-        if strat == "grid":
-            self._search_grid(param_space, max_trials, trials, cancel_event, _eval)
-        elif strat == "random":
-            cancelled = self._search_random(param_space, max_trials, seed, trials, cancel_event, _eval) or cancelled
-        elif strat in ("coordinate_descent", "hill_climb", "coord"):
-            self._search_coordinate_descent(
-                param_space,
-                max_trials,
-                seed,
-                initial_params,
-                max_rounds,
-                shrink_factor,
-                trials,
-                cancel_event,
-                _eval,
-            )
-        elif strat in ("evolutionary", "evo", "ga"):
-            cancelled = (
-                self._search_evolutionary(
-                    param_space,
-                    max_trials,
-                    seed,
-                    initial_params,
-                    population_size,
-                    generations,
-                    elite_count,
-                    mutation_rate,
-                    trials,
-                    cancel_event,
-                    _eval,
-                )
-                or cancelled
-            )
-        else:
-            raise ValueError(
-                f"Unknown search strategy '{strategy}'. Expected: grid, random, coordinate_descent, evolutionary"
-            )
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
+        strat_cancelled = self._dispatch_search_strategy(
+            strat,
+            param_space,
+            max_trials,
+            seed,
+            initial_params,
+            max_rounds,
+            shrink_factor,
+            population_size,
+            generations,
+            elite_count,
+            mutation_rate,
+            trials,
+            cancel_event,
+            _eval,
+        )
+        cancelled = cancelled or strat_cancelled or self._is_cancelled(cancel_event)
 
         final_eval_tick = (
             best.metrics.tick
@@ -1430,6 +1814,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if not space:
             raise RuntimeError("Parameter space is empty (set --dt-range > 0 or --dxy-range > 0)")
+
+        min_modified = min(
+            max(0, int(base_commands[i].get("tick", 0)) - max(0, int(args.dt_range)))
+            for i in cmd_indices
+        )
+        if args.baseline_tick > min_modified:
+            args.baseline_tick = min_modified
 
         auto_cutoff = bool(args.auto_cutoff or args.eval_tick <= 0)
         runner, client, pool = _create_cli_runner(args, base_commands, header, client, auto_cutoff)

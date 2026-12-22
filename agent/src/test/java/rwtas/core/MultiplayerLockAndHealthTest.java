@@ -141,7 +141,15 @@ class MultiplayerLockAndHealthTest {
                     false, false, false, false, false, (short) 0, false, 0f, 0f, 0);
             assertFalse(EngineBridge.enqueuePlayerCommand(null, dummyCmd));
             assertTrue(EngineBridge.captureUnitTelemetry(null, null, null, false, 100).isEmpty());
+            assertTrue(EngineBridge.captureUnitTelemetry(null, null, null, false, true, true, 100).isEmpty());
             assertTrue(EngineBridge.captureTeamTelemetry(null).isEmpty());
+            assertTrue(EngineBridge.captureAiTelemetry(null, null).isEmpty());
+            assertTrue(EngineBridge.captureProjectileTelemetry(null, null, 100).isEmpty());
+            Map<String, Object> emptyTriggers = EngineBridge.captureTriggerTelemetry(null);
+            assertEquals(Boolean.FALSE, emptyTriggers.get("hasMissionEngine"));
+            assertTrue(((List<?>) emptyTriggers.get("triggers")).isEmpty());
+            assertTrue(EngineBridge.captureActionCatalog(null, null, null, null).isEmpty());
+            assertTrue(EngineBridge.captureUnitAstarPaths(null).isEmpty());
         } finally {
             rt.clearMultiplayerLock();
             rt.setTasActiveInMatch(false);
@@ -286,7 +294,9 @@ class MultiplayerLockAndHealthTest {
                     "control.step", "control.setSpeed", "control.setTurbo", "control.dismissModal",
                     "savestate.saveSlot", "savestate.loadSlot", "savestate.rewindGreenzone",
                     "savestate.rewindTickZero", "savestate.loadGreenzoneTick", "savestate.captureGreenzone",
-                    "memory.units", "memory.teams", "memory.map", "memory.trails", "hash.capture",
+                    "memory.units", "memory.teams", "memory.map", "memory.trails",
+                    "memory.ai", "memory.projectiles", "memory.triggers", "memory.actions",
+                    "hash.capture",
                     "seek.toTick", "seek.cancel",
                     "movie.get", "movie.setMode", "movie.startRecording", "movie.save", "movie.load",
                     "movie.clearStaged", "movie.addCommand", "movie.addCommands", "movie.updateCommand",

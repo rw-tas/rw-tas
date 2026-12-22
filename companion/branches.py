@@ -118,6 +118,57 @@ class BranchManager:
                 continue
         return out
 
+    @staticmethod
+    def _read_existing_branch_name(meta_path: Path) -> str | None:
+        if not meta_path.is_file():
+            return None
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return str(raw.get("name", "")).strip()
+        except Exception:
+            return None
+        return None
+
+    def _allocate_slug(
+        self,
+        mdir: Path,
+        display_name: str,
+        *,
+        allow_overwrite_slug: str | None = None,
+    ) -> str:
+        clean_name = display_name.strip()
+        base = _sanitize_slug(clean_name, fallback="branch")
+
+        # When saving (not renaming), reuse the existing slug if a branch with the exact same
+        # display name already exists (even if its slug was previously disambiguated with `_2`).
+        if allow_overwrite_slug is None:
+            for meta_file in sorted(mdir.glob("*.branch.json")):
+                existing_name = self._read_existing_branch_name(meta_file)
+                if existing_name is not None and existing_name == clean_name:
+                    return meta_file.name.replace(".branch.json", "")
+
+        def _is_available(candidate: str) -> bool:
+            if allow_overwrite_slug is not None and candidate == allow_overwrite_slug:
+                return True
+            meta_p = mdir / f"{candidate}.branch.json"
+            movie_p = mdir / f"{candidate}.rwtas"
+            if not meta_p.exists() and not movie_p.exists():
+                return True
+            existing_name = self._read_existing_branch_name(meta_p)
+            return existing_name is not None and existing_name == clean_name
+
+        if _is_available(base):
+            return base
+        n = 2
+        while True:
+            suffix = f"_{n}"
+            prefix = base[: max(1, 80 - len(suffix))]
+            candidate = f"{prefix}{suffix}"
+            if _is_available(candidate):
+                return candidate
+            n += 1
+
     def save_branch(
         self,
         name: str,
@@ -130,15 +181,16 @@ class BranchManager:
     ) -> BranchInfo:
         if not name or not name.strip():
             raise ValueError("Branch name must not be empty")
+        clean_name = name.strip()
         mdir = self._map_dir(map_name)
         mdir.mkdir(parents=True, exist_ok=True)
-        slug = _sanitize_slug(name, fallback="branch")
+        slug = self._allocate_slug(mdir, clean_name)
         movie_path = (mdir / f"{slug}.rwtas").resolve()
         meta_path = mdir / f"{slug}.branch.json"
 
         save_rwtas_file(movie_path, movie)
         info = BranchInfo(
-            name=name.strip(),
+            name=clean_name,
             slug=slug,
             map_name=map_name or str(movie.header.get("mapName", "")),
             tick=max(0, int(tick)),
@@ -158,19 +210,26 @@ class BranchManager:
         return load_rwtas_file(branch.movie_path)
 
     def rename_branch(self, map_name: str, old_slug: str, new_name: str, new_notes: str | None = None) -> BranchInfo:
+        if not new_name or not new_name.strip():
+            raise ValueError("Branch name must not be empty")
+        clean_name = new_name.strip()
         mdir = self._map_dir(map_name)
         old_meta = mdir / f"{old_slug}.branch.json"
         old_movie = mdir / f"{old_slug}.rwtas"
         if not old_meta.is_file() or not old_movie.is_file():
             raise FileNotFoundError(f"Branch '{old_slug}' not found")
         raw = json.loads(old_meta.read_text(encoding="utf-8"))
-        new_slug = _sanitize_slug(new_name, fallback="branch")
+        old_name = str(raw.get("name", "")).strip()
+        if old_name == clean_name:
+            new_slug = old_slug
+        else:
+            new_slug = self._allocate_slug(mdir, clean_name, allow_overwrite_slug=old_slug)
         new_movie = (mdir / f"{new_slug}.rwtas").resolve()
         new_meta = mdir / f"{new_slug}.branch.json"
         if new_slug != old_slug:
             old_movie.replace(new_movie)
             old_meta.unlink(missing_ok=True)
-        raw["name"] = new_name.strip()
+        raw["name"] = clean_name
         raw["slug"] = new_slug
         raw["movie_path"] = str(new_movie)
         if new_notes is not None:

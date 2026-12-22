@@ -11,8 +11,11 @@ HEIGHT=720
 START_PAUSED=0
 AUTO_DISMISS_BRIEFING=0
 NO_SOUND=0
+SUPPRESS_SETTINGS_SAVE=0
+FORCE_WINDOWED=0
 IPC_PORT=43980
 FIXED_SEED=""
+AI_DIFFICULTY=""
 AUTO_LOAD_MAP=""
 MOVIE_MODE=""
 MOVIE_FILE=""
@@ -30,8 +33,11 @@ Usage: ./scripts/launch-tas.sh [options]
   --start-paused              Start match paused at Tick 0
   --auto-dismiss-briefing     Auto-dismiss mission briefing modal
   --no-sound                  Disable audio/music (-nosound -nomusic)
+  --suppress-settings-save    Prevent RW from writing preferences.ini (read-only Steam safe)
+  --force-windowed            Force windowed mode in RAM (keeps 320x240 workers small)
   --ipc-port <port>           WebSocket IPC port (default: 43980)
   --fixed-seed <int>          Fixed deterministic RNG seed
+  --ai-difficulty <int>       Override unlocked AI difficulty in RAM
   --auto-load-map <path>      Auto-load RW map path on boot
   --movie-mode <mode>         off | record | playback | read_write
   --movie-file <path>         Path to .rwtas movie file
@@ -49,8 +55,11 @@ while [[ $# -gt 0 ]]; do
         --start-paused) START_PAUSED=1; shift ;;
         --auto-dismiss-briefing) AUTO_DISMISS_BRIEFING=1; shift ;;
         --no-sound) NO_SOUND=1; shift ;;
+        --suppress-settings-save) SUPPRESS_SETTINGS_SAVE=1; shift ;;
+        --force-windowed) FORCE_WINDOWED=1; shift ;;
         --ipc-port) IPC_PORT="$2"; shift 2 ;;
         --fixed-seed) FIXED_SEED="$2"; shift 2 ;;
+        --ai-difficulty) AI_DIFFICULTY="$2"; shift 2 ;;
         --auto-load-map) AUTO_LOAD_MAP="$2"; shift 2 ;;
         --movie-mode) MOVIE_MODE="$2"; shift 2 ;;
         --movie-file) MOVIE_FILE="$2"; shift 2 ;;
@@ -123,6 +132,7 @@ LOG_FILE="${REPO_ROOT}/logs/rw-tas.log"
 
 JVM_ARGS=(
     "-Xmx${MAX_HEAP_MB}M"
+    "-XX:+DisableExplicitGC"
     "-Dfile.encoding=UTF-8"
     "-Djava.library.path=.:libs"
     "-javaagent:${AGENT_JAR}"
@@ -133,7 +143,10 @@ JVM_ARGS=(
 
 [[ "${START_PAUSED}" -eq 1 ]] && JVM_ARGS+=("-Drwtas.startPaused=true")
 [[ "${AUTO_DISMISS_BRIEFING}" -eq 1 ]] && JVM_ARGS+=("-Drwtas.autoDismissBriefing=true")
+[[ "${SUPPRESS_SETTINGS_SAVE}" -eq 1 ]] && JVM_ARGS+=("-Drwtas.suppressSettingsSave=true")
+[[ "${FORCE_WINDOWED}" -eq 1 ]] && JVM_ARGS+=("-Drwtas.forceWindowed=true")
 [[ -n "${FIXED_SEED}" ]] && JVM_ARGS+=("-Drwtas.fixedSeed=${FIXED_SEED}")
+[[ -n "${AI_DIFFICULTY}" ]] && JVM_ARGS+=("-Drwtas.aiDifficulty=${AI_DIFFICULTY}")
 [[ -n "${AUTO_LOAD_MAP}" ]] && JVM_ARGS+=("-Drwtas.autoLoadMap=${AUTO_LOAD_MAP}")
 [[ -n "${MOVIE_MODE}" ]] && JVM_ARGS+=("-Drwtas.movieMode=${MOVIE_MODE}")
 [[ -n "${MOVIE_FILE}" ]] && JVM_ARGS+=("-Drwtas.movieFile=${MOVIE_FILE}")

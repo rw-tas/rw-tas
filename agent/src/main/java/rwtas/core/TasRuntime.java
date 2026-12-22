@@ -99,6 +99,7 @@ public final class TasRuntime {
                         + ", startPaused=" + cfg.isStartPaused()
                         + ", fixedDt=" + cfg.getFixedTickDt()
                         + ", fixedSeed=" + cfg.getFixedSeed()
+                        + ", aiDifficulty=" + cfg.getAiDifficulty()
                         + ", autoLoadMap=" + cfg.getAutoLoadMap()
                         + ", movieMode=" + cfg.getStartupMovieMode()
                         + ", movieFile=" + cfg.getMovieFilePath()

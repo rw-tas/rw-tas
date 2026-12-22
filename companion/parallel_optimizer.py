@@ -27,6 +27,8 @@ from .optimizer import (
     OptimizationResult,
     ParamDict,
     ParamSpec,
+    PruneFn,
+    ReactiveRunnerFn,
     TasClientProtocol,
     TasOptimizer,
     TrialResult,
@@ -80,6 +82,7 @@ class ParallelWorkerPool:
         map_path: str,
         *,
         fixed_seed: int | None = None,
+        ai_difficulty: int | None = None,
         base_port: int = 44100,
         startup_timeout_s: float = 45.0,
         base_dir: Path | None = None,
@@ -88,6 +91,7 @@ class ParallelWorkerPool:
         self.launcher_config = launcher_config.normalized()
         self.map_path = str(map_path or "").strip()
         self.fixed_seed = fixed_seed
+        self.ai_difficulty = ai_difficulty
         self.base_port = int(base_port)
         self.startup_timeout_s = float(startup_timeout_s)
         self.base_dir = base_dir
@@ -119,9 +123,15 @@ class ParallelWorkerPool:
                     "-Drwtas.suppressSettingsSave=true",
                     "-Drwtas.forceWindowed=true",
                     "-Drwtas.movieMode=record",
+                    "-Drwtas.greenzoneInterval=0",
+                    "-Drwtas.trailSampleInterval=0",
+                    "-Drwtas.maxTurboTicks=256",
+                    "-Drwtas.turboBudgetMs=50",
                 ]
                 if self.fixed_seed is not None:
                     extra.append(f"-Drwtas.fixedSeed={int(self.fixed_seed)}")
+                if self.ai_difficulty is not None:
+                    extra.append(f"-Drwtas.aiDifficulty={int(self.ai_difficulty)}")
                 proc = launch_rusted_warfare(
                     worker_cfg,
                     base_dir=self.base_dir,
@@ -197,11 +207,18 @@ class ParallelTasOptimizer:
         stop_on_victory: bool = False,
         auto_cutoff: bool = False,
         max_eval_ticks: int = 30000,
+        *,
+        prune_fn: PruneFn | None = None,
+        prune_interval: int = 120,
+        min_modified_tick: int | None = None,
     ) -> None:
         if not clients:
             raise ValueError("ParallelTasOptimizer requires at least one worker client")
         self.base_commands = copy.deepcopy(base_commands)
-        self.baseline_tick = max(0, int(baseline_tick))
+        raw_base = max(0, int(baseline_tick))
+        if min_modified_tick is not None:
+            raw_base = min(raw_base, max(0, int(min_modified_tick)))
+        self.baseline_tick = raw_base
         self.eval_tick = eval_tick if (eval_tick is not None and int(eval_tick) > 0) else None
         self.auto_cutoff = bool(auto_cutoff or self.eval_tick is None)
         self.stop_on_victory = bool(stop_on_victory or self.auto_cutoff)
@@ -211,7 +228,7 @@ class ParallelTasOptimizer:
             TasOptimizer(
                 client=cli,
                 base_commands=base_commands,
-                baseline_tick=baseline_tick,
+                baseline_tick=self.baseline_tick,
                 eval_tick=eval_tick,
                 player_team=player_team,
                 seek_timeout_s=seek_timeout_s,
@@ -219,6 +236,8 @@ class ParallelTasOptimizer:
                 stop_on_victory=stop_on_victory,
                 auto_cutoff=auto_cutoff,
                 max_eval_ticks=max_eval_ticks,
+                prune_fn=prune_fn,
+                prune_interval=prune_interval,
             )
             for cli in clients
         ]
@@ -230,6 +249,9 @@ class ParallelTasOptimizer:
         self._trial_counter = 0
         self._best_victory_tick: int | None = None
         self._cache: dict[tuple[tuple[str, Any], ...], TrialResult] = {}
+        self._active_reactive_runner: ReactiveRunnerFn | None = None
+        self._active_default_team: int = 0
+        self._active_keep_base_commands: bool = True
 
     def prepare_baseline(self, cancel_event: threading.Event | None = None) -> EvalMetrics:
         """Prepares all workers in parallel (load movie, seek & pin exact Greenzone @ baseline_tick)."""
@@ -251,7 +273,7 @@ class ParallelTasOptimizer:
     def _eval_batch(
         self,
         candidates: Sequence[ParamDict],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int,
         trials: list[TrialResult],
@@ -276,6 +298,9 @@ class ParallelTasOptimizer:
             return []
 
         results: list[TrialResult] = []
+        reactive_fn = self._active_reactive_runner
+        default_team = self._active_default_team
+        keep_base = self._active_keep_base_commands
 
         def _run_one(p: ParamDict) -> TrialResult | None:
             if cancel_event is not None and cancel_event.is_set():
@@ -285,12 +310,24 @@ class ParallelTasOptimizer:
                 with self._lock:
                     if self._best_victory_tick is not None:
                         worker._best_victory_tick = self._best_victory_tick
-                cmds = builder(dict(p), self.base_commands)
-                metrics = worker._run_eval_to_target(cmds, cancel_event=cancel_event)
+                if reactive_fn is not None:
+                    metrics, cmds = worker._run_reactive_eval(
+                        dict(p),
+                        reactive_fn,
+                        default_team=default_team,
+                        keep_base_commands=keep_base,
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    assert builder is not None
+                    cmds = builder(dict(p), self.base_commands)
+                    metrics = worker._run_eval_to_target(cmds, cancel_event=cancel_event)
                 score = float(objective(metrics))
                 if self.auto_cutoff and metrics.victory:
                     self._sync_best_victory_tick(metrics.tick)
                 with self._lock:
+                    if worker.baseline_tick < self.baseline_tick:
+                        self.baseline_tick = worker.baseline_tick
                     self._trial_counter += 1
                     tr = TrialResult(
                         trial_index=self._trial_counter,
@@ -323,7 +360,7 @@ class ParallelTasOptimizer:
         self,
         strategy: str,
         param_space: Sequence[ParamSpec],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int = 30,
         seed: int = 42,
@@ -337,7 +374,21 @@ class ParallelTasOptimizer:
         cancel_event: threading.Event | None = None,
         on_trial: Callable[[TrialResult, TrialResult], None] | None = None,
         evaluate_baseline: bool = True,
+        *,
+        reactive_runner: ReactiveRunnerFn | None = None,
+        default_team: int = 0,
+        keep_base_commands: bool = True,
+        prune_fn: PruneFn | None = None,
     ) -> OptimizationResult:
+        if builder is None and reactive_runner is None:
+            raise ValueError("run_search requires either `builder` or `reactive_runner`")
+        if prune_fn is not None:
+            for w in self.workers:
+                w.prune_fn = prune_fn
+        self._active_reactive_runner = reactive_runner
+        self._active_default_team = int(default_team)
+        self._active_keep_base_commands = bool(keep_base_commands)
+
         strat = strategy.strip().lower()
         t_start = time.perf_counter()
         self._trial_counter = 0
@@ -415,7 +466,7 @@ class ParallelTasOptimizer:
     def _run_parallel_grid(
         self,
         param_space: Sequence[ParamSpec],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int,
         trials: list[TrialResult],
@@ -431,7 +482,7 @@ class ParallelTasOptimizer:
     def _run_parallel_random(
         self,
         param_space: Sequence[ParamSpec],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int,
         seed: int,
@@ -456,7 +507,7 @@ class ParallelTasOptimizer:
     def _run_parallel_coord(
         self,
         param_space: Sequence[ParamSpec],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int,
         seed: int,
@@ -520,7 +571,7 @@ class ParallelTasOptimizer:
     def _run_parallel_evo(
         self,
         param_space: Sequence[ParamSpec],
-        builder: CandidateBuilderFn,
+        builder: CandidateBuilderFn | None,
         objective: ObjectiveFn,
         max_trials: int,
         seed: int,

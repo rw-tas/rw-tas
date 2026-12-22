@@ -121,6 +121,7 @@ public final class Rw115Mappings {
     public static final String FIELD_MAP_TILE_HEIGHT = "o";
     public static final String FIELD_MAP_INV_TILE_WIDTH = "r";
     public static final String FIELD_MAP_INV_TILE_HEIGHT = "s";
+    public static final String FIELD_MAP_RESOURCE_POOLS = "A";
     public static final String FIELD_MAP_WIDTH_TILES = "C";
     public static final String FIELD_MAP_HEIGHT_TILES = "D";
     public static final String FIELD_MAP_FOG_ENABLED = "E";
@@ -204,12 +205,36 @@ public final class Rw115Mappings {
     public static final String FIELD_ACTION_EMPTY = "i";
     public static final String METHOD_ACTION_GET_ID = "N";
     public static final String METHOD_ACTION_IS_AVAILABLE = "a";
+    public static final String METHOD_ACTION_DESCRIPTION = "a";
+    public static final String METHOD_ACTION_TITLE = "b";
+    public static final String METHOD_ACTION_CREDITS_COST = "c";
+    public static final String METHOD_ACTION_BUILD_UNIT_TYPE = "i";
+    public static final String METHOD_ACTION_IS_QUEUE = "u";
+
+    public static final String CLASS_QUEUE_UNIT_ACTION = "com/corrodinggames/rts/game/units/a/w";
+    public static final String METHOD_QUEUE_ACTION_BUILD_SPEED = "K";
+
+    public static final String CLASS_CUSTOM_COST = "com/corrodinggames/rts/game/units/custom/d/b";
+    public static final String FIELD_CUSTOM_COST_CREDITS = "b";
+
+    public static final String CLASS_LOCALE_STRING = "com/corrodinggames/rts/game/units/custom/bb";
+    public static final String FIELD_LOCALE_STRING_ENTRIES = "b";
+    public static final String FIELD_LOCALE_STRING_CACHED = "c";
+    public static final String FIELD_LOCALE_STRING_KEY = "e";
+
+    public static final String CLASS_LOCALE_STRING_ENTRY = "com/corrodinggames/rts/game/units/custom/bc";
+    public static final String FIELD_LOCALE_ENTRY_LANG = "a";
+    public static final String FIELD_LOCALE_ENTRY_TEXT = "b";
 
     public static final String CLASS_UNIT_TYPE = "com/corrodinggames/rts/game/units/as";
     public static final String METHOD_UNIT_TYPE_ID = "i";
 
     public static final String CLASS_UNIT_TYPE_ENUM = "com/corrodinggames/rts/game/units/ar";
     public static final String METHOD_UNIT_TYPE_BY_NAME = "a";
+
+    public static final String CLASS_POINT = "android/graphics/Point";
+    public static final String FIELD_POINT_X = "a";
+    public static final String FIELD_POINT_Y = "b";
 
     public static final String CLASS_POINTF = "android/graphics/PointF";
     public static final String FIELD_POINTF_X = "a";
@@ -270,13 +295,24 @@ public final class Rw115Mappings {
     // Projectile (Render-Gated Cosmetic Smoke/Spark Timers Serialized by GameSaver)
     // -------------------------------------------------------------------------
     public static final String CLASS_PROJECTILE = "com/corrodinggames/rts/game/f";
+    public static final String FIELD_PROJECTILE_ACTIVE_LIST = "a";
     public static final String METHOD_PROJECTILE_WRITE_STREAM = "a";
+    public static final String FIELD_PROJECTILE_REMAINING_LIFE = "h";
+    public static final String FIELD_PROJECTILE_SOURCE_UNIT = "j";
+    public static final String FIELD_PROJECTILE_TARGET_UNIT = "l";
+    public static final String FIELD_PROJECTILE_TARGET_GROUND = "m";
+    public static final String FIELD_PROJECTILE_SPEED = "t";
     public static final String FIELD_PROJECTILE_SMOKE_TIMER = "aN";
     public static final String FIELD_PROJECTILE_SPARK_TIMER = "aO";
     public static final String FIELD_PROJECTILE_VEL_X = "u";
     public static final String FIELD_PROJECTILE_VEL_Y = "v";
     public static final String FIELD_PROJECTILE_VEL_Z = "w";
     public static final String FIELD_PROJECTILE_WOBBLE_PHASE = "I";
+    public static final String FIELD_PROJECTILE_DIRECT_DAMAGE = "U";
+    public static final String FIELD_PROJECTILE_AREA_DAMAGE = "Y";
+    public static final String FIELD_PROJECTILE_SPLASH_RADIUS = "Z";
+    public static final String FIELD_PROJECTILE_HEADING = "az";
+    public static final String FIELD_PROJECTILE_BALLISTIC = "aC";
 
     // -------------------------------------------------------------------------
     // PathEngine, PathCostLayer, PathRequest & PathNode
@@ -333,8 +369,10 @@ public final class Rw115Mappings {
     // -------------------------------------------------------------------------
     public static final String CLASS_GAME_OBJECT = "com/corrodinggames/rts/gameFramework/w";
     public static final String FIELD_GAME_OBJECT_ID = "eh";
+    public static final String FIELD_GAME_OBJECT_DELETED = "ej";
     public static final String FIELD_GAME_OBJECT_X = "eo";
     public static final String FIELD_GAME_OBJECT_Y = "ep";
+    public static final String FIELD_GAME_OBJECT_Z = "eq";
     public static final String FIELD_GAME_OBJECT_ALL_LIST = "er";
     public static final String METHOD_GAME_OBJECT_FIND_UNIT = "a";
 
@@ -346,6 +384,9 @@ public final class Rw115Mappings {
     public static final String FIELD_UNIT_IS_DEAD = "bV";
     public static final String FIELD_UNIT_TEAM = "bX";
     public static final String FIELD_UNIT_SEPARATION_DIRTY = "cb";
+    public static final String FIELD_UNIT_VEL_X = "cc";
+    public static final String FIELD_UNIT_VEL_Y = "cd";
+    public static final String FIELD_UNIT_FACING = "cg";
     public static final String FIELD_UNIT_BUILD_PROGRESS = "cm";
     public static final String FIELD_UNIT_HP = "cu";
     public static final String FIELD_UNIT_MAX_HP = "cv";
@@ -377,6 +418,7 @@ public final class Rw115Mappings {
     public static final String FIELD_GEO_BUCKET_ARRAY = "c";
 
     public static final String CLASS_TURRET_STATE = "com/corrodinggames/rts/game/units/ap";
+    public static final String FIELD_TURRET_ANGLE = "a";
     public static final String FIELD_TURRET_IDLE_ANGLE = "b";
     public static final String FIELD_TURRET_RELOAD_TIMER = "e";
     public static final String FIELD_TURRET_SHOOT_DELAY = "f";
@@ -388,6 +430,8 @@ public final class Rw115Mappings {
     public static final String CLASS_ORDERABLE_UNIT = "com/corrodinggames/rts/game/units/y";
     public static final String METHOD_ORDERABLE_ATTACK_RANGE = "m";
     public static final String METHOD_ORDERABLE_SIGHT_TILES = "s";
+    public static final String FIELD_UNIT_WAYPOINT_COUNT = "f";
+    public static final String FIELD_UNIT_WAYPOINT_ARRAY = "g";
     public static final String FIELD_UNIT_ACTIVE_PATH_REQUEST = "aU";
     public static final String FIELD_UNIT_AI_BASE_ZONE = "aC";
     public static final String FIELD_UNIT_AI_BASE_REACHABLE = "aD";
@@ -423,6 +467,32 @@ public final class Rw115Mappings {
     public static final String FIELD_AIR_AMPHIB_JET_PHASE = "q";
 
     public static final String CLASS_MOVEMENT_TYPE = "com/corrodinggames/rts/game/units/ao";
+
+    // -------------------------------------------------------------------------
+    // Factory Production Queue & Rally Point
+    // -------------------------------------------------------------------------
+    public static final String CLASS_FACTORY_INTERFACE = "com/corrodinggames/rts/game/units/d/l";
+    public static final String METHOD_FACTORY_GET_ACTIVE_ITEM = "dw";
+    public static final String METHOD_FACTORY_GET_QUEUE = "dx";
+
+    public static final String CLASS_FACTORY_BUILDING = "com/corrodinggames/rts/game/units/d/i";
+    public static final String FIELD_FACTORY_BUILDING_MANAGER = "z";
+
+    public static final String CLASS_CUSTOM_UNIT = "com/corrodinggames/rts/game/units/custom/j";
+    public static final String FIELD_CUSTOM_UNIT_FACTORY_MANAGER = "dL";
+
+    public static final String CLASS_FACTORY_QUEUE_MANAGER = "com/corrodinggames/rts/game/units/d/k";
+    public static final String FIELD_FACTORY_MGR_RALLY_POINT = "b";
+    public static final String FIELD_FACTORY_MGR_QUEUE = "c";
+    public static final String FIELD_FACTORY_MGR_ACTIVE_PROGRESS = "e";
+    public static final String FIELD_FACTORY_MGR_ACTIVE_ITEM = "f";
+
+    public static final String CLASS_FACTORY_QUEUE_ITEM = "com/corrodinggames/rts/game/units/d/j";
+    public static final String FIELD_QUEUE_ITEM_COUNT = "a";
+    public static final String FIELD_QUEUE_ITEM_BUILD_SPEED = "b";
+    public static final String FIELD_QUEUE_ITEM_UNIT_TYPE = "g";
+    public static final String FIELD_QUEUE_ITEM_ACTION_ID = "j";
+    public static final String FIELD_QUEUE_ITEM_PROGRESS = "m";
 
     // -------------------------------------------------------------------------
     // CommonUtils (Unseeded Random Methods Used by AI)
@@ -485,19 +555,30 @@ public final class Rw115Mappings {
     public static final String FIELD_AI_ZONES_QUEUE = "bm";
 
     public static final String CLASS_AI_ZONE_BASE = "com/corrodinggames/rts/game/a/o";
+    public static final String CLASS_AI_GROUP_BASE = "com/corrodinggames/rts/game/a/h";
+    public static final String FIELD_AI_GROUP_MEMBERS = "F";
     public static final String CLASS_AI_UNIT_MIX_ENTRY = "com/corrodinggames/rts/game/a/e";
     public static final String FIELD_AI_MIX_ENTRY_UNIT_TYPE = "a";
     public static final String FIELD_AI_ZONE_ID = "Q";
     public static final String FIELD_AI_ZONE_OWNER = "R";
+    public static final String FIELD_AI_ZONE_X = "S";
+    public static final String FIELD_AI_ZONE_Y = "T";
+    public static final String FIELD_AI_ZONE_RADIUS = "U";
     public static final String FIELD_AI_ZONE_REMOVED = "V";
 
     public static final String CLASS_AI_BASE_ZONE = "com/corrodinggames/rts/game/a/i";
     public static final String METHOD_AI_BASE_REFRESH_CACHE = "b";
     public static final String FIELD_AI_BASE_ACCUM_DELTA = "a";
+    public static final String FIELD_AI_BASE_STATE = "b";
+    public static final String FIELD_AI_BASE_BUILD_DELAY = "e";
+    public static final String FIELD_AI_BASE_UNITS_CACHE = "q";
     public static final String FIELD_AI_BASE_UNDER_ATTACK = "s";
     public static final String FIELD_AI_BASE_UNDER_ATTACK_RAW = "t";
     public static final String FIELD_AI_BASE_ATTACK_TIMER = "u";
     public static final String FIELD_AI_BASE_Y = "y";
+    public static final String FIELD_AI_BASE_TARGET_BUILDING = "z";
+    public static final String FIELD_AI_BASE_UNAFFORDABLE_BUILDING_COST = "A";
+    public static final String FIELD_AI_BASE_UNAFFORDABLE_SHORTFALL = "B";
     public static final String FIELD_AI_BASE_C = "C";
     public static final String FIELD_AI_BASE_D = "D";
     public static final String FIELD_AI_BASE_F = "F";
@@ -508,6 +589,8 @@ public final class Rw115Mappings {
     public static final String FIELD_AI_BASE_K = "K";
     public static final String FIELD_AI_BASE_L = "L";
     public static final String FIELD_AI_BASE_M = "M";
+    public static final String FIELD_AI_BASE_TARGET_FACTORY_UNIT = "O";
+    public static final String FIELD_AI_BASE_UNAFFORDABLE_FACTORY_COST = "P";
 
     public static final String CLASS_AI_ATTACK_GROUP = "com/corrodinggames/rts/game/a/g";
     public static final String FIELD_AI_ATK_BASE_ZONE = "k";
@@ -524,6 +607,7 @@ public final class Rw115Mappings {
     public static final String FIELD_AI_ATK_AGE = "x";
     public static final String FIELD_AI_ATK_RECRUIT_COOLDOWN = "y";
     public static final String FIELD_AI_ATK_ORDER_COOLDOWN = "z";
+    public static final String FIELD_AI_ATK_DESIRED_SIZE = "A";
     public static final String FIELD_AI_ATK_LAST_DMG_MS = "C";
     public static final String FIELD_AI_ATK_LAST_ATTACKER = "D";
     public static final String FIELD_AI_ATK_MOVE_TYPE = "E";
@@ -538,6 +622,10 @@ public final class Rw115Mappings {
     public static final String FIELD_AI_TRANS_J = "j";
     public static final String FIELD_AI_TRANS_K = "k";
     public static final String FIELD_AI_TRANS_DESIRED_COUNT = "l";
+    public static final String FIELD_AI_TRANS_TARGET_UNIT = "n";
+    public static final String FIELD_AI_TRANS_READY = "q";
+    public static final String FIELD_AI_TRANS_TARGET_X = "r";
+    public static final String FIELD_AI_TRANS_TARGET_Y = "s";
 
     public static final String CLASS_SETTINGS_ENGINE = "com/corrodinggames/rts/gameFramework/SettingsEngine";
     public static final String METHOD_SETTINGS_SAVE_TO_FS = "saveToFileSystem";
@@ -548,13 +636,43 @@ public final class Rw115Mappings {
     public static final String FIELD_SETTINGS_SLICK_FULLSCREEN = "slick2dFullScreen";
     public static final String FIELD_SETTINGS_SLICK_BORDERLESS = "slick2dBorderless";
     public static final String FIELD_SETTINGS_ENABLE_MOUSE_CAPTURE = "enableMouseCapture";
+    public static final String FIELD_SETTINGS_RENDER_VSYNC = "renderVsync";
+    public static final String FIELD_SETTINGS_RENDER_SMOOTH_DELTA = "renderSmoothDelta";
+    public static final String FIELD_SETTINGS_SHADER_EFFECTS = "shaderEffects";
+    public static final String FIELD_SETTINGS_TEAM_SHADERS = "teamShaders";
+    public static final String FIELD_SETTINGS_RENDER_EXTRA_SHADOWS = "renderExtraShadows";
+    public static final String FIELD_SETTINGS_RENDER_FANCY_WATER = "renderFancyWater";
+    public static final String FIELD_SETTINGS_RENDER_CLOUDS = "renderClouds";
+    public static final String FIELD_SETTINGS_SOFT_FOG_FADING = "softFogFading";
+    public static final String FIELD_SETTINGS_RENDER_ANTI_ALIAS = "renderAntiAlias";
+    public static final String FIELD_SETTINGS_HIGH_GRAPHICS = "highGraphics";
 
     public static final String CLASS_MISSION_ENGINE = "com/corrodinggames/rts/gameFramework/n/f";
     public static final String FIELD_MISSION_BRIEFING_PENDING = "j";
+    public static final String FIELD_MISSION_SURVIVAL_ACTIVE = "k";
     public static final String FIELD_MISSION_IS_SKIRMISH = "n";
+    public static final String FIELD_MISSION_WAVE_NUMBER = "r";
+    public static final String FIELD_MISSION_WAVE_TIMER = "z";
+    public static final String FIELD_MISSION_TRIGGERS_LIST = "J";
     public static final String FIELD_MISSION_TRIGGER_TIME = "b";
     public static final String FIELD_MISSION_VICTORY_TIME = "c";
     public static final String FIELD_MISSION_CAMERA_PAN_COOLDOWN = "M";
+
+    public static final String CLASS_MAP_TRIGGER = "com/corrodinggames/rts/gameFramework/n/a";
+    public static final String FIELD_TRIGGER_NAME = "a";
+    public static final String FIELD_TRIGGER_RAW_ID = "b";
+    public static final String FIELD_TRIGGER_ID = "c";
+    public static final String FIELD_TRIGGER_TYPE = "g";
+    public static final String FIELD_TRIGGER_ACTIVATED = "j";
+    public static final String FIELD_TRIGGER_ACTIVATED_MS = "k";
+    public static final String FIELD_TRIGGER_WARMUP_START_MS = "n";
+    public static final String FIELD_TRIGGER_REPEAT_COUNT = "o";
+    public static final String FIELD_TRIGGER_REPEAT_DELAY_MS = "p";
+    public static final String FIELD_TRIGGER_DELAY_MS = "r";
+    public static final String FIELD_TRIGGER_WARMUP_MS = "s";
+    public static final String FIELD_TRIGGER_TEAM = "y";
+    public static final String FIELD_TRIGGER_TEXT = "z";
+    public static final String FIELD_TRIGGER_GLOBAL_MSG = "A";
 
     // -------------------------------------------------------------------------
     // libRocket ScriptEngine & Root (Automated Map Launch / Verification)

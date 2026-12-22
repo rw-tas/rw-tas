@@ -38,6 +38,7 @@ _RE_INT = re.compile(r"-?[0-9]*")
 _RE_UFLOAT = re.compile(r"[0-9]*\.?[0-9]*")
 _RE_FLOAT = re.compile(r"-?[0-9]*\.?[0-9]*")
 _RE_UNIT_ID_LIST = re.compile(r"[0-9, ]*")
+_RE_CMD_RANGE_LIST = re.compile(r"[0-9,\- ]*")
 
 
 def is_valid_uint_input(text: str) -> bool:
@@ -63,6 +64,11 @@ def is_valid_float_input(text: str) -> bool:
 def is_valid_unit_id_list_input(text: str) -> bool:
     """Allow ASCII digits, commas, and spaces for comma-separated unit ID lists."""
     return _RE_UNIT_ID_LIST.fullmatch(text) is not None
+
+
+def is_valid_cmd_range_input(text: str) -> bool:
+    """Allow ASCII digits, commas, hyphens, and spaces for command index ranges (e.g. '0, 2-4')."""
+    return _RE_CMD_RANGE_LIST.fullmatch(text) is not None
 
 
 def apply_dark_theme(root: tk.Tk) -> None:

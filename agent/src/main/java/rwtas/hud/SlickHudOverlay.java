@@ -39,6 +39,7 @@ public final class SlickHudOverlay {
     private volatile boolean attackRangeRingsEnabled = false;
     private volatile boolean sightRangeRingsEnabled = false;
     private volatile String ringScope = WaypointOverlayRenderer.RING_SCOPE_SELECTED;
+    private volatile boolean astarPathsEnabled = false;
 
     private Object bgColor;
     private Object textColor;
@@ -105,6 +106,14 @@ public final class SlickHudOverlay {
         this.ringScope = WaypointOverlayRenderer.normalizeRingScope(scope);
     }
 
+    public boolean isAstarPathsEnabled() {
+        return astarPathsEnabled;
+    }
+
+    public void setAstarPathsEnabled(boolean enabled) {
+        this.astarPathsEnabled = enabled;
+    }
+
     public void render(Object slickGame, Object container, Object graphics, TasRuntime runtime) {
         if (!runtime.getConfig().isEnabled() || runtime.isMultiplayerLocked()) {
             return;
@@ -132,7 +141,7 @@ public final class SlickHudOverlay {
         if (!SlickGraphicsBridge.ensureInitialized(graphics)) {
             return;
         }
-        if (waypointOverlayEnabled || attackRangeRingsEnabled || sightRangeRingsEnabled) {
+        if (waypointOverlayEnabled || attackRangeRingsEnabled || sightRangeRingsEnabled || astarPathsEnabled) {
             waypointOverlayRenderer.render(
                     graphics,
                     engine,
@@ -141,7 +150,8 @@ public final class SlickHudOverlay {
                     waypointOverlayLookaheadTicks,
                     attackRangeRingsEnabled,
                     sightRangeRingsEnabled,
-                    ringScope);
+                    ringScope,
+                    astarPathsEnabled);
         }
         if (displayMode == MODE_HIDDEN) {
             return;

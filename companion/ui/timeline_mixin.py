@@ -39,6 +39,7 @@ class TimelineMixin:
     latest_state: dict[str, Any]
     movie_commands: list[dict[str, Any]]
     movie_header: dict[str, Any] | None
+    movie_units: list[dict[str, Any]]
     movie_checkpoints: dict[str, str]
     offline_movie: RwtasMovie | None
     undo_stack: TimelineUndoStack
@@ -57,6 +58,7 @@ class TimelineMixin:
     var_cmd_filter: tk.StringVar
     var_toast: tk.StringVar
     ent_seek: ttk.Entry
+    ent_cmd_filter: ttk.Entry
     gz_canvas: tk.Canvas
     timeline_scroll: ttk.Scrollbar
     piano_canvas: tk.Canvas
@@ -87,36 +89,44 @@ class TimelineMixin:
         tab = ttk.Frame(self.notebook, padding=6)
         self.notebook.add(tab, text="Piano-Roll & Command Timeline")
 
-        toolbar = ttk.Frame(tab)
-        toolbar.pack(fill="x", pady=(0, 6))
-        ttk.Button(toolbar, text="Refresh", command=self._refresh_movie_async).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Seek -> Cmd", command=self._seek_to_selected_command).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="+ Add Cmd", command=self._add_command_dialog).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Edit Cmd", command=self._edit_selected_command).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Copy Cmd", command=self._duplicate_selected_command).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Delete Cmd", command=self._delete_selected_command).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Shift Ticks (±Δ)", command=self._shift_commands_dialog).pack(side="left", padx=2)
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=5)
-        self.btn_undo = ttk.Button(toolbar, text="Undo", command=self._undo_timeline, state="disabled")
+        toolbar_edit = ttk.Frame(tab)
+        toolbar_edit.pack(fill="x", pady=(0, 3))
+        ttk.Button(toolbar_edit, text="Refresh", command=self._refresh_movie_async).pack(side="left", padx=(0, 2))
+        ttk.Button(toolbar_edit, text="Seek -> Cmd", command=self._seek_to_selected_command).pack(side="left", padx=2)
+        ttk.Separator(toolbar_edit, orient="vertical").pack(side="left", fill="y", padx=6)
+        ttk.Button(toolbar_edit, text="+ Add Cmd", command=self._add_command_dialog).pack(side="left", padx=2)
+        ttk.Button(toolbar_edit, text="Edit Cmd", command=self._edit_selected_command).pack(side="left", padx=2)
+        ttk.Button(toolbar_edit, text="Copy Cmd", command=self._duplicate_selected_command).pack(side="left", padx=2)
+        ttk.Button(toolbar_edit, text="Delete Cmd", command=self._delete_selected_command).pack(side="left", padx=2)
+        ttk.Button(toolbar_edit, text="Shift Ticks (±Δ)", command=self._shift_commands_dialog).pack(side="left", padx=2)
+        ttk.Separator(toolbar_edit, orient="vertical").pack(side="left", fill="y", padx=6)
+        self.btn_undo = ttk.Button(toolbar_edit, text="Undo", command=self._undo_timeline, state="disabled")
         self.btn_undo.pack(side="left", padx=2)
-        self.btn_redo = ttk.Button(toolbar, text="Redo", command=self._redo_timeline, state="disabled")
+        self.btn_redo = ttk.Button(toolbar_edit, text="Redo", command=self._redo_timeline, state="disabled")
         self.btn_redo.pack(side="left", padx=2)
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=5)
-        ttk.Button(toolbar, text="Clear Staged", command=lambda: self._rpc_async("movie.clearStaged")).pack(side="left", padx=2)
-        ttk.Checkbutton(toolbar, text="Auto-Resync", variable=self.var_auto_resync).pack(side="left", padx=(6, 4))
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=6)
-        ttk.Button(toolbar, text="Load .rwtas...", command=self._load_movie_dialog).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Import .replay...", command=self._import_replay_dialog).pack(side="left", padx=2)
-        mb_recent = ttk.Menubutton(toolbar, text="Recent")
+        ttk.Separator(toolbar_edit, orient="vertical").pack(side="left", fill="y", padx=6)
+        ttk.Button(toolbar_edit, text="Clear Staged", command=lambda: self._rpc_async("movie.clearStaged")).pack(
+            side="left", padx=2
+        )
+
+        toolbar_file = ttk.Frame(tab)
+        toolbar_file.pack(fill="x", pady=(0, 6))
+        ttk.Button(toolbar_file, text="Load .rwtas...", command=self._load_movie_dialog).pack(side="left", padx=(0, 2))
+        ttk.Button(toolbar_file, text="Import .replay...", command=self._import_replay_dialog).pack(side="left", padx=2)
+        mb_recent = ttk.Menubutton(toolbar_file, text="Recent")
         self.recent_menu = tk.Menu(mb_recent, tearoff=False, bg="#141820", fg="#eceff4")
         mb_recent.configure(menu=self.recent_menu)
-        mb_recent.pack(side="left", padx=(0, 2))
-        ttk.Button(toolbar, text="Save .rwtas...", command=self._save_movie_dialog).pack(side="left", padx=2)
+        mb_recent.pack(side="left", padx=2)
+        ttk.Button(toolbar_file, text="Save .rwtas...", command=self._save_movie_dialog).pack(side="left", padx=2)
+        ttk.Separator(toolbar_file, orient="vertical").pack(side="left", fill="y", padx=6)
+        ttk.Checkbutton(toolbar_file, text="Auto-Resync", variable=self.var_auto_resync).pack(side="left", padx=(2, 4))
 
-        ttk.Label(toolbar, text="Filter:").pack(side="right", padx=(6, 2))
-        ent_filter = ttk.Entry(toolbar, textvariable=self.var_cmd_filter, width=18)
-        ent_filter.pack(side="right")
-        ent_filter.bind("<KeyRelease>", lambda _e: self._refresh_command_table())
+        filter_frm = ttk.Frame(toolbar_file)
+        filter_frm.pack(side="right")
+        ttk.Label(filter_frm, text="Filter:").pack(side="left", padx=(6, 4))
+        self.ent_cmd_filter = ttk.Entry(filter_frm, textvariable=self.var_cmd_filter, width=24)
+        self.ent_cmd_filter.pack(side="left")
+        self.ent_cmd_filter.bind("<KeyRelease>", lambda _e: self._refresh_command_table())
 
         # Visual Piano-Roll Strip (zoomable, clickable commands & exact-tick seek)
         self.piano_canvas = tk.Canvas(tab, height=112, bg="#141820", highlightthickness=1, highlightbackground="#3b4252")
@@ -869,6 +879,7 @@ class TimelineMixin:
             try:
                 self.offline_movie = load_rwtas_file(path)
                 self.movie_header = self.offline_movie.header
+                self.movie_units = copy.deepcopy(list(self.offline_movie.units))
                 self.movie_commands = list(self.offline_movie.commands)
                 self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
                 self._refresh_command_table()
