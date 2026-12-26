@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 OUTPUT_DIR="${REPO_ROOT}/dist"
 AGENT_JAR=""
 SKIP_BUILD=0
@@ -14,7 +14,7 @@ SKIP_BUILD=0
 usage() {
     cat <<'EOF'
 Usage: ./scripts/build-linux-release.sh [options]
-  --version <ver>       Release version without leading v (default: 1.3.0)
+  --version <ver>       Release version without leading v (default: 1.3.1)
   --output-dir <dir>    Output directory (default: dist)
   --agent-jar <path>    Path to shaded rw-tas-agent.jar (optional)
   --skip-build          Skip './gradlew :agent:shadowJar'

@@ -413,6 +413,10 @@ class RwTasClient:
         initial_seed: int | None = None,
         ai_difficulty: int | None = None,
         checkpoints: Mapping[str, str] | None = None,
+        *,
+        clear_units: bool = False,
+        units: list[dict[str, Any]] | None = None,
+        clear_checkpoints: bool = False,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "commands": commands,
@@ -427,6 +431,12 @@ class RwTasClient:
             params["aiDifficulty"] = int(ai_difficulty)
         if checkpoints is not None:
             params["checkpoints"] = {str(k): str(v) for k, v in checkpoints.items()}
+        elif clear_checkpoints:
+            params["clearCheckpoints"] = True
+        if units is not None:
+            params["units"] = [dict(u) for u in units]
+        elif clear_units:
+            params["clearUnits"] = True
         return self.call("movie.replaceAll", params)
 
     def clear_staged(self) -> dict[str, Any]:

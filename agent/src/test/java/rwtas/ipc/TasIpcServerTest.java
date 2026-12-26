@@ -8,6 +8,7 @@ import rwtas.movie.MovieMode;
 import rwtas.movie.TasCommand;
 import rwtas.movie.TasMovie;
 import rwtas.movie.TasWaypoint;
+import rwtas.movie.UnitMetadata;
 import rwtas.savestate.GreenzoneBuffer;
 import rwtas.savestate.Savestate;
 import rwtas.savestate.SavestateSidecar;
@@ -273,6 +274,46 @@ class TasIpcServerTest {
             assertEquals("abc123", movie.getCheckpoints().get(Integer.valueOf(60)));
             assertNull(gz.getExact(60));
             assertNotNull(gz.getExact(0));
+
+            // 10b. v1.3.1: unitRegistry / checkpoints isolation & explicit units/clearUnits/clearCheckpoints
+            movie.registerUnit(new UnitMetadata(101L, "tank#1", "tank", 0, 0, 10.0f, 20.0f));
+            movie.registerUnit(new UnitMetadata(112L, "airFactory#1", "airFactory", 0, 240, 30.0f, 40.0f));
+            movie.putCheckpoint(120, "deadbeef");
+            assertEquals(2, movie.getAllUnitMetadata().size());
+            assertEquals(2, movie.getCheckpoints().size());
+
+            // Changing seed without explicit units/checkpoints prunes post-T0 units & clears stale checkpoints
+            String seedPrune = "{\"initialSeed\":55555,\"commands\":["
+                    + "{\"tick\":70,\"team\":0,\"units\":[101],\"wp\":{\"type\":\"move\",\"x\":70.0,\"y\":80.0}}"
+                    + "]}";
+            Map<String, Object> spRes = MinimalJson.getObject(rpc(in, out, 191, "movie.replaceAll", seedPrune), "result");
+            assertEquals(Boolean.TRUE, spRes.get("headerChanged"));
+            assertEquals(1, MinimalJson.getInt(spRes, "unitCount", -1));
+            assertNotNull(movie.getUnitMetadata(101L));
+            assertNull(movie.getUnitMetadata(112L));
+            assertTrue(movie.getCheckpoints().isEmpty());
+
+            // clearUnits=true & clearCheckpoints=true wipe everything cleanly
+            movie.putCheckpoint(60, "cafe0001");
+            String clearBoth = "{\"clearUnits\":true,\"clearCheckpoints\":true,\"commands\":["
+                    + "{\"tick\":70,\"team\":0,\"units\":[101],\"wp\":{\"type\":\"move\",\"x\":70.0,\"y\":80.0}}"
+                    + "]}";
+            Map<String, Object> cbRes = MinimalJson.getObject(rpc(in, out, 192, "movie.replaceAll", clearBoth), "result");
+            assertEquals(0, MinimalJson.getInt(cbRes, "unitCount", -1));
+            assertTrue(movie.getAllUnitMetadata().isEmpty());
+            assertTrue(movie.getCheckpoints().isEmpty());
+
+            // Explicit units=[...] replaces the unit registry (used by cross-branch Undo/Redo)
+            String restoreUnits = "{\"units\":[{\"record\":\"unit\",\"id\":205,\"tag\":\"hoverTank#1\","
+                    + "\"type\":\"hoverTank\",\"team\":0,\"tick\":15,\"x\":50.0,\"y\":60.0}],\"commands\":["
+                    + "{\"tick\":70,\"team\":0,\"units\":[205],\"wp\":{\"type\":\"move\",\"x\":70.0,\"y\":80.0}}"
+                    + "]}";
+            Map<String, Object> ruRes = MinimalJson.getObject(rpc(in, out, 193, "movie.replaceAll", restoreUnits), "result");
+            assertEquals(1, MinimalJson.getInt(ruRes, "unitCount", -1));
+            UnitMetadata restoredMeta = movie.getUnitMetadata(205L);
+            assertNotNull(restoredMeta);
+            assertEquals("hoverTank#1", restoredMeta.tag);
+            assertEquals(15, restoredMeta.firstSeenTick);
 
             // 11. v1.1 Configurable Hotkeys & HUD Overlay IPC endpoints
             Map<String, Object> hkGet = MinimalJson.getObject(rpc(in, out, 20, "hotkeys.get", "{}"), "result");

@@ -437,33 +437,48 @@ final class TasIpcDispatcher {
         if (MinimalJson.getBoolean(params, "incrementRerecord", false)) {
             movie.incrementRerecordCount();
         }
-        boolean headerChanged = applyOptionalHeaderMetadata(params, movie, engine, runtime, inMatch);
+        boolean headerChanged = applyOptionalHeaderMetadata(params, movie);
         Integer hintObj = MinimalJson.getNullableInt(params, "earliestEditedTick");
         int effectiveEditTick = headerChanged ? 0 : diffTick;
         if (effectiveEditTick >= 0 && hintObj != null && hintObj.intValue() >= 0) {
             effectiveEditTick = Math.min(effectiveEditTick, hintObj.intValue());
         }
         boolean autoResync = MinimalJson.getBoolean(params, "autoResync", false);
-        int invalidated = effectiveEditTick >= 0
-                ? handlePostEditInvalidation(inMatch ? engine : null, runtime, effectiveEditTick, autoResync)
-                : 0;
+        boolean rewoundToTickZero = false;
+        int invalidated;
+        if (headerChanged && inMatch && engine != null) {
+            HeaderResyncResult rr = applyHeaderChangeToLiveEngine(movie, engine, runtime, autoResync);
+            invalidated = rr.greenzoneInvalidated;
+            rewoundToTickZero = rr.rewoundToTickZero;
+        } else {
+            invalidated = effectiveEditTick >= 0
+                    ? handlePostEditInvalidation(inMatch ? engine : null, runtime, effectiveEditTick, autoResync)
+                    : 0;
+        }
         Map<String, Object> res = new LinkedHashMap<String, Object>();
         res.put("ok", Boolean.TRUE);
         res.put("commandCount", Integer.valueOf(movie.getTotalCommandCount()));
+        res.put("unitCount", Integer.valueOf(movie.getAllUnitMetadata().size()));
         res.put("earliestEditedTick", Integer.valueOf(effectiveEditTick));
         res.put("greenzoneInvalidated", Integer.valueOf(invalidated));
         res.put("headerChanged", Boolean.valueOf(headerChanged));
+        res.put("rewoundToTickZero", Boolean.valueOf(rewoundToTickZero));
         res.put("initialSeed", Integer.valueOf(movie.getHeader().getInitialSeed()));
         res.put("aiDifficulty", Integer.valueOf(movie.getHeader().getAiDifficulty()));
         return res;
     }
 
-    private static boolean applyOptionalHeaderMetadata(
-            Map<String, Object> params,
-            TasMovie movie,
-            Object engine,
-            TasRuntime runtime,
-            boolean inMatch) {
+    private static final class HeaderResyncResult {
+        final int greenzoneInvalidated;
+        final boolean rewoundToTickZero;
+
+        HeaderResyncResult(int greenzoneInvalidated, boolean rewoundToTickZero) {
+            this.greenzoneInvalidated = greenzoneInvalidated;
+            this.rewoundToTickZero = rewoundToTickZero;
+        }
+    }
+
+    private static boolean applyOptionalHeaderMetadata(Map<String, Object> params, TasMovie movie) {
         MovieHeader header = movie.getHeader();
         boolean changed = false;
         Integer newSeed = MinimalJson.getNullableInt(params, "initialSeed");
@@ -476,33 +491,101 @@ final class TasIpcDispatcher {
             header.setAiDifficulty(newDiff.intValue());
             changed = true;
         }
-        Map<String, Object> cpObj = MinimalJson.getObject(params, "checkpoints");
-        if (cpObj != null) {
-            Map<Integer, String> parsedCps = new LinkedHashMap<Integer, String>();
-            for (Map.Entry<String, Object> e : cpObj.entrySet()) {
-                if (e.getKey() == null || e.getValue() == null) {
-                    continue;
-                }
-                try {
-                    int cpTick = Integer.parseInt(e.getKey().trim());
-                    String sha = String.valueOf(e.getValue()).trim();
-                    if (cpTick >= 0 && !sha.isEmpty()) {
-                        parsedCps.put(Integer.valueOf(cpTick), sha);
-                    }
-                } catch (NumberFormatException ignored) {
-                    // Ignore non-numeric checkpoint keys.
-                }
-            }
-            movie.replaceCheckpoints(parsedCps);
+
+        List<Object> unitsArr = MinimalJson.getArray(params, "units");
+        boolean clearUnits = MinimalJson.getBoolean(params, "clearUnits", false);
+        if (unitsArr != null) {
+            movie.replaceUnitRegistry(parseUnitMetadataList(unitsArr));
+        } else if (clearUnits) {
+            movie.clearUnitRegistry();
+        } else if (changed) {
+            // Seed or AI difficulty changed: drop post-T0 symbolic unit metadata while preserving Tick-0 map units.
+            movie.pruneUnitsAfterTick(0);
         }
-        if (changed && inMatch && engine != null && EngineBridge.getTick(engine) == 0) {
-            int seed = header.getInitialSeed();
-            EngineBridge.setGlobalSeed(engine, seed);
-            EngineBridge.syncUnlockedAiDifficulty(engine, header.getAiDifficulty());
-            runtime.getTasRng().seed(seed);
-            runtime.getSavestateManager().captureTickZeroAnchor(engine, runtime.getTasRng());
+
+        Map<String, Object> cpObj = MinimalJson.getObject(params, "checkpoints");
+        boolean clearCheckpoints = MinimalJson.getBoolean(params, "clearCheckpoints", false);
+        if (cpObj != null) {
+            movie.replaceCheckpoints(parseCheckpointsMap(cpObj));
+        } else if (clearCheckpoints || changed) {
+            movie.clearCheckpoints();
         }
         return changed;
+    }
+
+    private static List<UnitMetadata> parseUnitMetadataList(List<Object> unitsArr) {
+        List<UnitMetadata> parsed = new ArrayList<UnitMetadata>(unitsArr.size());
+        for (int i = 0; i < unitsArr.size(); i++) {
+            Object item = unitsArr.get(i);
+            if (item instanceof Map) {
+                @SuppressWarnings("unchecked")
+                UnitMetadata meta = RwtasCodec.decodeUnit((Map<String, Object>) item);
+                if (meta.unitId >= 0L) {
+                    parsed.add(meta);
+                }
+            }
+        }
+        return parsed;
+    }
+
+    private static Map<Integer, String> parseCheckpointsMap(Map<String, Object> cpObj) {
+        Map<Integer, String> parsedCps = new LinkedHashMap<Integer, String>();
+        for (Map.Entry<String, Object> e : cpObj.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) {
+                continue;
+            }
+            try {
+                int cpTick = Integer.parseInt(e.getKey().trim());
+                String sha = String.valueOf(e.getValue()).trim();
+                if (cpTick >= 0 && !sha.isEmpty()) {
+                    parsedCps.put(Integer.valueOf(cpTick), sha);
+                }
+            } catch (NumberFormatException ignored) {
+                // Ignore non-numeric checkpoint keys.
+            }
+        }
+        return parsedCps;
+    }
+
+    private static HeaderResyncResult applyHeaderChangeToLiveEngine(
+            TasMovie movie, Object engine, TasRuntime runtime, boolean autoResync) {
+        MovieHeader header = movie.getHeader();
+        int seed = header.getInitialSeed();
+        int aiDiff = header.getAiDifficulty();
+        SavestateManager sm = runtime.getSavestateManager();
+        int prevTick = EngineBridge.getTick(engine);
+
+        if (prevTick == 0) {
+            int invalidated = sm.getGreenzone().truncateAfter(0);
+            EngineBridge.setGlobalSeed(engine, seed);
+            EngineBridge.syncUnlockedAiDifficulty(engine, aiDiff);
+            runtime.getTasRng().seed(seed);
+            sm.captureTickZeroAnchor(engine, runtime.getTasRng());
+            return new HeaderResyncResult(invalidated, false);
+        }
+
+        Savestate anchor = sm.getTickZeroAnchor();
+        if (anchor == null) {
+            anchor = sm.getGreenzone().getExact(0);
+        }
+        if (anchor != null) {
+            boolean restored = sm.restoreNow(
+                    engine, anchor, runtime.getTasRng(), runtime.getTickController(), true, runtime, true);
+            if (restored) {
+                int invalidated = sm.getGreenzone().truncateAfter(0);
+                EngineBridge.setGlobalSeed(engine, seed);
+                EngineBridge.syncUnlockedAiDifficulty(engine, aiDiff);
+                runtime.getTasRng().seed(seed);
+                sm.captureTickZeroAnchor(engine, runtime.getTasRng());
+                if (autoResync) {
+                    runtime.getSeekController().startSeek(prevTick, engine, runtime, false, 0);
+                }
+                return new HeaderResyncResult(invalidated, true);
+            }
+        }
+
+        int fallbackInvalidated = handlePostEditInvalidation(engine, runtime, 0, autoResync);
+        return new HeaderResyncResult(fallbackInvalidated, false);
     }
 
     private static Object handleMovieLint(

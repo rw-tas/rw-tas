@@ -1746,11 +1746,14 @@ def _create_cli_runner(
         if not map_path and client is not None:
             map_path = str(client.get_state().get("mapPath") or "")
         fixed_seed = int(header["initialSeed"]) if "initialSeed" in header else None
+        ai_diff_raw = header.get("aiDifficulty")
+        ai_difficulty = int(ai_diff_raw) if ai_diff_raw is not None else None
         pool = ParallelWorkerPool(
             worker_count=workers,
             launcher_config=lcfg,
             map_path=map_path,
             fixed_seed=fixed_seed,
+            ai_difficulty=ai_difficulty,
             base_port=args.base_port,
         )
         worker_clients = pool.start()

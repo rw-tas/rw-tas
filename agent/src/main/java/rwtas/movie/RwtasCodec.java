@@ -345,7 +345,7 @@ public final class RwtasCodec {
         return m;
     }
 
-    private static UnitMetadata decodeUnit(Map<String, Object> m) {
+    public static UnitMetadata decodeUnit(Map<String, Object> m) {
         return new UnitMetadata(
                 MinimalJson.getLong(m, "id", -1L),
                 MinimalJson.getString(m, "tag", null),

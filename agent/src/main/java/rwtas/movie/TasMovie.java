@@ -276,6 +276,31 @@ public final class TasMovie {
         return new ArrayList<UnitMetadata>(unitRegistry.values());
     }
 
+    /** Clears all symbolic unit metadata entries from this movie's unit registry. */
+    public synchronized void clearUnitRegistry() {
+        unitRegistry.clear();
+    }
+
+    /** Removes unit metadata entries first seen strictly after {@code tick} (preserving Tick-0 units when {@code tick == 0}). */
+    public synchronized void pruneUnitsAfterTick(int tick) {
+        Iterator<Map.Entry<Long, UnitMetadata>> it = unitRegistry.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getValue().firstSeenTick > tick) {
+                it.remove();
+            }
+        }
+    }
+
+    /** Replaces the movie's symbolic unit metadata registry with {@code newUnits}. */
+    public synchronized void replaceUnitRegistry(List<UnitMetadata> newUnits) {
+        unitRegistry.clear();
+        if (newUnits != null) {
+            for (int i = 0; i < newUnits.size(); i++) {
+                registerUnit(newUnits.get(i));
+            }
+        }
+    }
+
     public synchronized void putCheckpoint(int tick, String combinedSha256) {
         if (tick >= 0 && combinedSha256 != null && !combinedSha256.isEmpty()) {
             checkpoints.put(Integer.valueOf(tick), combinedSha256);
@@ -284,6 +309,11 @@ public final class TasMovie {
 
     public synchronized Map<Integer, String> getCheckpoints() {
         return Collections.unmodifiableMap(new TreeMap<Integer, String>(checkpoints));
+    }
+
+    /** Clears all SHA-256 verification checkpoints from this movie. */
+    public synchronized void clearCheckpoints() {
+        checkpoints.clear();
     }
 
     public synchronized void replaceCheckpoints(Map<Integer, String> newCheckpoints) {

@@ -157,7 +157,17 @@ class OptimizerMixin:
                     on_progress=lambda tick, n_cmds: self._ui_queue.put(("script_reactive_progress", (tick, n_cmds))),
                 )
                 if ok:
-                    cli.replace_all_commands(compiled, increment_rerecord=True, auto_resync=False)
+                    fresh_movie = len(pre_cmds) == 0
+                    try:
+                        cli.replace_all_commands(
+                            compiled,
+                            increment_rerecord=True,
+                            auto_resync=False,
+                            clear_units=fresh_movie,
+                            clear_checkpoints=True,
+                        )
+                    except TypeError:
+                        cli.replace_all_commands(compiled, increment_rerecord=True, auto_resync=False)
                     mv = cli.get_movie()
             except Exception as exc:
                 ok = False
@@ -535,6 +545,8 @@ class OptimizerMixin:
         map_path = str(self.latest_state.get("mapPath") or (self.movie_header or {}).get("mapPath") or "")
         movie_seed_raw = (self.movie_header or {}).get("initialSeed", self.latest_state.get("seed"))
         fixed_seed = int(movie_seed_raw) if movie_seed_raw is not None else None
+        ai_diff_raw = (self.movie_header or {}).get("aiDifficulty")
+        ai_difficulty = int(ai_diff_raw) if ai_diff_raw is not None else None
         if workers > 1:
             if not is_valid_rw_install_dir(self.launcher_config.steam_rw_dir):
                 messagebox.showerror(
@@ -582,6 +594,7 @@ class OptimizerMixin:
                 target_units=target_units,
                 map_path=map_path,
                 fixed_seed=fixed_seed,
+                ai_difficulty=ai_difficulty,
             )
 
         threading.Thread(target=worker, name="rwtas-optimizer", daemon=True).start()
@@ -599,6 +612,7 @@ class OptimizerMixin:
         target_units: list[int],
         map_path: str,
         fixed_seed: int | None,
+        ai_difficulty: int | None = None,
     ) -> None:
         workers = int(cfg["workers"])
         done_event: tuple[str, Any] | None = None
@@ -610,6 +624,7 @@ class OptimizerMixin:
                     launcher_config=self.launcher_config,
                     map_path=map_path,
                     fixed_seed=fixed_seed,
+                    ai_difficulty=ai_difficulty,
                 )
                 worker_clients = pool.start(cancel_event=self._opt_cancel_event)
                 runner: TasOptimizer | ParallelTasOptimizer = ParallelTasOptimizer(

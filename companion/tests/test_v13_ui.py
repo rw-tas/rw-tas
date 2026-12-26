@@ -955,6 +955,99 @@ class V13UiTests(unittest.TestCase):
             # Label ("Filter:") must sit to the left of the Entry box
             self.assertLess(children[0].winfo_x(), children[1].winfo_x())
 
+    def test_v131_undo_preserves_units_and_optimizer_forwards_ai_difficulty(self) -> None:
+        with _open_tastudio_app() as app:
+            orig_units = [
+                {"record": "unit", "id": 112, "tag": "airFactory#1", "type": "airFactory", "team": 0, "tick": 120}
+            ]
+            alt_units = [
+                {"record": "unit", "id": 112, "tag": "hoverTank#1", "type": "hoverTank", "team": 0, "tick": 120}
+            ]
+            app.movie_header = {
+                "record": "header",
+                "mapName": "mission_1",
+                "mapPath": "maps/m1.tmx",
+                "initialSeed": 19,
+                "aiDifficulty": -2,
+            }
+            app.movie_units = list(orig_units)
+            app.movie_commands = [{"record": "cmd", "tick": 10, "team": 0, "units": [112], "stop": True}]
+
+            # 1. Offline Undo/Redo preserves movie_units
+            app._push_undo("Switch units")
+            app.movie_units = list(alt_units)
+            app.movie_commands = [{"record": "cmd", "tick": 20, "team": 0, "units": [112], "stop": True}]
+            app._undo_timeline()
+            self.assertEqual(app.movie_units, orig_units)
+            app._redo_timeline()
+            self.assertEqual(app.movie_units, alt_units)
+
+            # 2. Online Undo forwards units=orig_units to replace_all_commands
+            calls: list[dict[str, Any]] = []
+
+            class _UndoFakeClient:
+                connected = True
+
+                def replace_all_commands(self, cmds: list[dict[str, Any]], **kw: Any) -> dict[str, Any]:
+                    calls.append({"commands": list(cmds), **kw})
+                    return {"ok": True}
+
+                def get_movie(self) -> dict[str, Any]:
+                    return {
+                        "header": app.movie_header,
+                        "units": orig_units,
+                        "commands": [{"record": "cmd", "tick": 10, "team": 0, "units": [112], "stop": True}],
+                        "checkpoints": [],
+                    }
+
+            app.client = _UndoFakeClient()  # type: ignore[assignment]
+            app._undo_timeline()
+            _drain_ui_queue(app, expected_min=2)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].get("units"), orig_units)
+
+            # 3. Optimizer GUI worker forwards ai_difficulty into ParallelWorkerPool
+            pool_seen: list[dict[str, Any]] = []
+
+            class _FakePool:
+                def __init__(self, **kw: Any) -> None:
+                    pool_seen.append(dict(kw))
+
+                def start(self, cancel_event: Any = None) -> list[Any]:
+                    _ = cancel_event
+                    raise RuntimeError("stop-after-init")
+
+                def stop(self) -> None:
+                    pass
+
+            assert app.client is not None
+            with mock.patch("companion.ui.optimizer_mixin.ParallelWorkerPool", _FakePool):
+                app._execute_optimizer_worker(
+                    cli=app.client,
+                    cfg={
+                        "workers": 2,
+                        "baseline_tick": 0,
+                        "eval_tick": 60,
+                        "auto_cutoff": False,
+                        "trial_timeout": 10.0,
+                        "max_eval_ticks": 500,
+                        "max_trials": 5,
+                    },
+                    base_cmds=list(app.movie_commands),
+                    space=[],
+                    builder=lambda _p, b: b,
+                    strategy="grid",
+                    obj_name="combat_advantage",
+                    target_units=[],
+                    map_path="maps/m1.tmx",
+                    fixed_seed=19,
+                    ai_difficulty=-2,
+                )
+            self.assertEqual(len(pool_seen), 1)
+            self.assertEqual(pool_seen[0].get("ai_difficulty"), -2)
+            self.assertEqual(pool_seen[0].get("fixed_seed"), 19)
+            app.client = None
+
 
 if __name__ == "__main__":
     unittest.main()

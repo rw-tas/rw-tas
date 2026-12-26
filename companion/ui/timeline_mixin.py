@@ -612,7 +612,8 @@ class TimelineMixin:
         snap = self.movie_commands if before_commands is None else before_commands
         hdr = copy.deepcopy(self.movie_header) if self.movie_header is not None else None
         cps = dict(self.movie_checkpoints) if hasattr(self, "movie_checkpoints") else None
-        self.undo_stack.push(label, snap, before_header=hdr, before_checkpoints=cps)
+        units = copy.deepcopy(list(self.movie_units)) if hasattr(self, "movie_units") else None
+        self.undo_stack.push(label, snap, before_header=hdr, before_checkpoints=cps, before_units=units)
         self._update_undo_redo_buttons()
 
     def _update_undo_redo_buttons(self) -> None:
@@ -656,10 +657,12 @@ class TimelineMixin:
 
     def _undo_timeline(self) -> None:
         cur_cps = dict(self.movie_checkpoints) if hasattr(self, "movie_checkpoints") else None
+        cur_units = copy.deepcopy(list(self.movie_units)) if hasattr(self, "movie_units") else None
         entry = self.undo_stack.undo(
             self.movie_commands,
             current_header=self.movie_header,
             current_checkpoints=cur_cps,
+            current_units=cur_units,
         )
         if entry is None:
             self._set_local_toast("Nothing to undo.", hold_seconds=2.5)
@@ -668,34 +671,71 @@ class TimelineMixin:
 
     def _redo_timeline(self) -> None:
         cur_cps = dict(self.movie_checkpoints) if hasattr(self, "movie_checkpoints") else None
+        cur_units = copy.deepcopy(list(self.movie_units)) if hasattr(self, "movie_units") else None
         entry = self.undo_stack.redo(
             self.movie_commands,
             current_header=self.movie_header,
             current_checkpoints=cur_cps,
+            current_units=cur_units,
         )
         if entry is None:
             self._set_local_toast("Nothing to redo.", hold_seconds=2.5)
             return
         self._apply_history_snapshot("Redo", entry)
 
+    @staticmethod
+    def _extract_header_seed_and_diff(hdr: dict[str, Any] | None) -> tuple[int | None, int | None]:
+        init_seed: int | None = None
+        ai_diff: int | None = None
+        if isinstance(hdr, dict):
+            if hdr.get("initialSeed") is not None:
+                try:
+                    init_seed = int(hdr["initialSeed"])
+                except (ValueError, TypeError):
+                    pass
+            if hdr.get("aiDifficulty") is not None:
+                try:
+                    ai_diff = int(hdr["aiDifficulty"])
+                except (ValueError, TypeError):
+                    pass
+        return init_seed, ai_diff
+
+    def _apply_offline_history_snapshot(
+        self,
+        cmds: list[dict[str, Any]],
+        hdr: dict[str, Any] | None,
+        cps: dict[str, str] | None,
+        units: list[dict[str, Any]] | None,
+    ) -> None:
+        if self.offline_movie is not None:
+            self.offline_movie.commands = copy.deepcopy(cmds)
+            if hdr is not None:
+                self.offline_movie.header = copy.deepcopy(hdr)
+            if units is not None:
+                self.offline_movie.units = copy.deepcopy(units)
+            if cps is not None:
+                self.offline_movie.checkpoints = checkpoints_dict_to_list(cps)
+            self.offline_movie.sort_and_normalize_commands()
+            self.movie_header = self.offline_movie.header
+            self.movie_units = copy.deepcopy(list(self.offline_movie.units))
+            self.movie_commands = list(self.offline_movie.commands)
+            self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
+            return
+        self.movie_commands = copy.deepcopy(cmds)
+        if hdr is not None:
+            self.movie_header = copy.deepcopy(hdr)
+        if units is not None:
+            self.movie_units = copy.deepcopy(units)
+        if cps is not None:
+            self.movie_checkpoints = dict(cps)
+
     def _apply_history_snapshot(self, action: str, entry: UndoEntry) -> None:
         self._update_undo_redo_buttons()
         cmds = list(entry.commands)
         hdr = copy.deepcopy(entry.header) if entry.header is not None else None
         cps = dict(entry.checkpoints) if entry.checkpoints is not None else None
-        init_seed: int | None = None
-        ai_diff: int | None = None
-        if isinstance(hdr, dict):
-            if "initialSeed" in hdr and hdr["initialSeed"] is not None:
-                try:
-                    init_seed = int(hdr["initialSeed"])
-                except (ValueError, TypeError):
-                    pass
-            if "aiDifficulty" in hdr and hdr["aiDifficulty"] is not None:
-                try:
-                    ai_diff = int(hdr["aiDifficulty"])
-                except (ValueError, TypeError):
-                    pass
+        units = copy.deepcopy(entry.units) if entry.units is not None else None
+        init_seed, ai_diff = self._extract_header_seed_and_diff(hdr)
 
         cli = self.client
         if cli is not None and cli.connected:
@@ -703,14 +743,25 @@ class TimelineMixin:
 
             def worker() -> None:
                 try:
-                    res = cli.replace_all_commands(
-                        cmds,
-                        increment_rerecord=False,
-                        auto_resync=auto_resync,
-                        initial_seed=init_seed,
-                        ai_difficulty=ai_diff,
-                        checkpoints=cps,
-                    )
+                    try:
+                        res = cli.replace_all_commands(
+                            cmds,
+                            increment_rerecord=False,
+                            auto_resync=auto_resync,
+                            initial_seed=init_seed,
+                            ai_difficulty=ai_diff,
+                            checkpoints=cps,
+                            units=units,
+                        )
+                    except TypeError:
+                        res = cli.replace_all_commands(
+                            cmds,
+                            increment_rerecord=False,
+                            auto_resync=auto_resync,
+                            initial_seed=init_seed,
+                            ai_difficulty=ai_diff,
+                            checkpoints=cps,
+                        )
                     mv = cli.get_movie()
                     self._ui_queue.put(("movie", mv))
                     self._ui_queue.put(("undo_applied", (action, entry.label, res)))
@@ -719,22 +770,7 @@ class TimelineMixin:
 
             threading.Thread(target=worker, daemon=True).start()
         else:
-            if self.offline_movie is not None:
-                self.offline_movie.commands = copy.deepcopy(cmds)
-                if hdr is not None:
-                    self.offline_movie.header = copy.deepcopy(hdr)
-                if cps is not None:
-                    self.offline_movie.checkpoints = checkpoints_dict_to_list(cps)
-                self.offline_movie.sort_and_normalize_commands()
-                self.movie_header = self.offline_movie.header
-                self.movie_commands = list(self.offline_movie.commands)
-                self.movie_checkpoints = checkpoints_list_to_dict(self.offline_movie.checkpoints)
-            else:
-                self.movie_commands = copy.deepcopy(cmds)
-                if hdr is not None:
-                    self.movie_header = copy.deepcopy(hdr)
-                if cps is not None:
-                    self.movie_checkpoints = dict(cps)
+            self._apply_offline_history_snapshot(cmds, hdr, cps, units)
             self._refresh_command_table()
             self._set_local_toast(f"{action}: {entry.label}")
 

@@ -9,12 +9,13 @@ from typing import Any
 
 @dataclass(frozen=True)
 class UndoEntry:
-    """Single immutable timeline snapshot stored on the Undo/Redo stack (commands + optional header/checkpoints)."""
+    """Single immutable timeline snapshot stored on the Undo/Redo stack (commands + optional header/units/checkpoints)."""
 
     label: str
     commands: list[dict[str, Any]]
     header: dict[str, Any] | None = None
     checkpoints: dict[str, str] | None = None
+    units: list[dict[str, Any]] | None = None
 
 
 class TimelineUndoStack:
@@ -55,12 +56,14 @@ class TimelineUndoStack:
         before_commands: list[dict[str, Any]],
         before_header: dict[str, Any] | None = None,
         before_checkpoints: dict[str, str] | None = None,
+        before_units: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Records `before_commands` (plus optional header & checkpoints) prior to a mutation and clears redo."""
+        """Records `before_commands` (plus optional header, units & checkpoints) prior to a mutation and clears redo."""
         snap = copy.deepcopy(list(before_commands))
         hdr = copy.deepcopy(before_header) if before_header is not None else None
         cps = dict(before_checkpoints) if before_checkpoints is not None else None
-        self._undo.append(UndoEntry(label=label, commands=snap, header=hdr, checkpoints=cps))
+        units = copy.deepcopy(list(before_units)) if before_units is not None else None
+        self._undo.append(UndoEntry(label=label, commands=snap, header=hdr, checkpoints=cps, units=units))
         if len(self._undo) > self.max_entries:
             del self._undo[: len(self._undo) - self.max_entries]
         self._redo.clear()
@@ -70,6 +73,7 @@ class TimelineUndoStack:
         current_commands: list[dict[str, Any]],
         current_header: dict[str, Any] | None = None,
         current_checkpoints: dict[str, str] | None = None,
+        current_units: list[dict[str, Any]] | None = None,
     ) -> UndoEntry | None:
         """Pops the most recent undo snapshot, pushing current state onto the redo stack."""
         if not self._undo:
@@ -81,6 +85,7 @@ class TimelineUndoStack:
                 commands=copy.deepcopy(list(current_commands)),
                 header=copy.deepcopy(current_header) if current_header is not None else None,
                 checkpoints=dict(current_checkpoints) if current_checkpoints is not None else None,
+                units=copy.deepcopy(list(current_units)) if current_units is not None else None,
             )
         )
         if len(self._redo) > self.max_entries:
@@ -90,6 +95,7 @@ class TimelineUndoStack:
             commands=copy.deepcopy(entry.commands),
             header=copy.deepcopy(entry.header) if entry.header is not None else None,
             checkpoints=dict(entry.checkpoints) if entry.checkpoints is not None else None,
+            units=copy.deepcopy(entry.units) if entry.units is not None else None,
         )
 
     def redo(
@@ -97,6 +103,7 @@ class TimelineUndoStack:
         current_commands: list[dict[str, Any]],
         current_header: dict[str, Any] | None = None,
         current_checkpoints: dict[str, str] | None = None,
+        current_units: list[dict[str, Any]] | None = None,
     ) -> UndoEntry | None:
         """Pops the most recent redo snapshot, pushing current state back onto the undo stack."""
         if not self._redo:
@@ -108,6 +115,7 @@ class TimelineUndoStack:
                 commands=copy.deepcopy(list(current_commands)),
                 header=copy.deepcopy(current_header) if current_header is not None else None,
                 checkpoints=dict(current_checkpoints) if current_checkpoints is not None else None,
+                units=copy.deepcopy(list(current_units)) if current_units is not None else None,
             )
         )
         if len(self._undo) > self.max_entries:
@@ -117,6 +125,7 @@ class TimelineUndoStack:
             commands=copy.deepcopy(entry.commands),
             header=copy.deepcopy(entry.header) if entry.header is not None else None,
             checkpoints=dict(entry.checkpoints) if entry.checkpoints is not None else None,
+            units=copy.deepcopy(entry.units) if entry.units is not None else None,
         )
 
     def clear(self) -> None:

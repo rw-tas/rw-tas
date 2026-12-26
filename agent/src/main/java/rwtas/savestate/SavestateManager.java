@@ -170,7 +170,7 @@ public final class SavestateManager {
         synchronized (this) {
             this.tickZeroAnchor = anchor;
         }
-        if (greenzone.isAutoCaptureEnabled()) {
+        if (greenzone.isAutoCaptureEnabled() || greenzone.getExact(0) != null) {
             greenzone.record(anchor);
         }
         TasLogger.info(String.format(

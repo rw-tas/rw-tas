@@ -8,7 +8,11 @@ param(
     [int]$NeutralTicks = 1800,
     [int]$VictoryMaxTicks = 18000,
     [int]$TimeoutSeconds = 120,
-    [string]$SteamRwDir = "C:\Program Files (x86)\Steam\steamapps\common\Rusted Warfare"
+    [string]$SteamRwDir = "C:\Program Files (x86)\Steam\steamapps\common\Rusted Warfare",
+    [string]$ReplayFile = "",
+    [int]$ExpectedEndTick = -1,
+    [int]$ExpectedCommands = -1,
+    [string]$ExpectObjectivePattern = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -91,8 +95,10 @@ function Initialize-VanillaWorkDir([string]$workDir, [string]$replaySourceFile) 
 function Invoke-VanillaReplayPlayback(
     [string]$scenarioTag,
     [string]$replayFile,
-    [hashtable]$exportReport,
-    [string]$ExpectObjectivePattern = ""
+    [hashtable]$exportReport = $null,
+    [string]$ObjectivePattern = "",
+    [int]$ExpectedEndTickOverride = -1,
+    [int]$ExpectedCommandsOverride = -1
 ) {
     $workDir = Join-Path $logDir "vanilla-workdir-$Arch"
     $vanillaLog = Join-Path $logDir "vanilla-playback-$scenarioTag-$Arch.log"
@@ -279,9 +285,26 @@ function Invoke-VanillaReplayPlayback(
         throw "Vanilla RW log file missing: $vanillaLog"
     }
     $logText = [System.IO.File]::ReadAllText($vanillaLog)
-    $expectedCmds = [int]$exportReport["exportedCommands"]
-    $expectedEndTick = [int]$exportReport["exportedEndTick"]
-    $expectedCsCount = [int]$exportReport["exportedChecksums"]
+    $hasReport = $null -ne $exportReport
+    $expectedCmds = if ($ExpectedCommandsOverride -ge 0) {
+        $ExpectedCommandsOverride
+    } elseif ($hasReport -and $exportReport.ContainsKey("exportedCommands")) {
+        [int]$exportReport["exportedCommands"]
+    } else {
+        -1
+    }
+    $expectedEndTick = if ($ExpectedEndTickOverride -ge 0) {
+        $ExpectedEndTickOverride
+    } elseif ($hasReport -and $exportReport.ContainsKey("exportedEndTick")) {
+        [int]$exportReport["exportedEndTick"]
+    } else {
+        -1
+    }
+    $expectedCsCount = if ($hasReport -and $exportReport.ContainsKey("exportedChecksums")) {
+        [int]$exportReport["exportedChecksums"]
+    } else {
+        1
+    }
 
     $errors = New-Object System.Collections.Generic.List[string]
     if ($logText -notmatch 'Loading save from version:\s*96') {
@@ -304,11 +327,11 @@ function Invoke-VanillaReplayPlayback(
     if ($csMatches.Count -lt 1) {
         $errors.Add("Zero positive 'checksum: checksums are matching' confirmations in vanilla log!")
     } elseif ($csMatches.Count -lt $expectedCsCount) {
-        $errors.Add("Matched checksum count ($($csMatches.Count)) < exported checksum blocks ($expectedCsCount)")
+        $errors.Add("Matched checksum count ($($csMatches.Count)) < expected checksum blocks ($expectedCsCount)")
     }
     $lastMatchedFrame = if ($csMatches.Count -gt 0) { [int]$csMatches[$csMatches.Count - 1].Groups[1].Value } else { -1 }
-    if ($lastMatchedFrame -ne $expectedEndTick) {
-        $errors.Add("Final matched checksum frame ($lastMatchedFrame) != exportedEndTick ($expectedEndTick)")
+    if ($expectedEndTick -ge 0 -and $lastMatchedFrame -ne $expectedEndTick) {
+        $errors.Add("Final matched checksum frame ($lastMatchedFrame) != expectedEndTick ($expectedEndTick)")
     }
 
     if ($logText -match "checksum: checksums don't match") {
@@ -337,16 +360,20 @@ function Invoke-VanillaReplayPlayback(
     $issuedCount = if ($issuedMatch.Success) { [int]$issuedMatch.Groups[1].Value } else { -1 }
     if (-not $issuedMatch.Success) {
         $errors.Add("Missing positive marker: 'number of replay commands issued:<N>'")
-    } elseif ($issuedCount -le 0 -or $issuedCount -ne $expectedCmds) {
-        $errors.Add("Vanilla issued command count ($issuedCount) != exportedCommands ($expectedCmds)")
+    } elseif ($expectedCmds -ge 0) {
+        if ($issuedCount -le 0 -or $issuedCount -ne $expectedCmds) {
+            $errors.Add("Vanilla issued command count ($issuedCount) != expectedCommands ($expectedCmds)")
+        }
+    } elseif ($issuedCount -le 0) {
+        $errors.Add("Vanilla issued command count ($issuedCount) <= 0")
     }
 
     $objectiveMet = $false
-    if ($ExpectObjectivePattern -ne "") {
-        if ($logText -match $ExpectObjectivePattern) {
+    if ($ObjectivePattern -ne "") {
+        if ($logText -match $ObjectivePattern) {
             $objectiveMet = $true
         } else {
-            $errors.Add("Victory verification failed in vanilla playback: missing positive objective marker matching '$ExpectObjectivePattern'")
+            $errors.Add("Victory verification failed in vanilla playback: missing positive objective marker matching '$ObjectivePattern'")
         }
     }
 
@@ -359,7 +386,8 @@ function Invoke-VanillaReplayPlayback(
         throw "Vanilla replay verification failed for $scenarioTag ($Arch-bit): $($errors[0])"
     }
 
-    Write-Host "  PASS [$scenarioTag / $Arch-bit]: vanilla confirmed load+progress+end | frames=0->$lastMatchedFrame | cmds=$issuedCount | csMatched=$($csMatches.Count)/$expectedCsCount | desyncs=0 | objectiveMet=$objectiveMet | steamReadOnly=OK" -ForegroundColor Green
+    $csSummary = if ($hasReport) { "$($csMatches.Count)/$expectedCsCount" } else { "$($csMatches.Count)" }
+    Write-Host "  PASS [$scenarioTag / $Arch-bit]: vanilla confirmed load+progress+end | frames=0->$lastMatchedFrame | cmds=$issuedCount | csMatched=$csSummary | desyncs=0 | objectiveMet=$objectiveMet | steamReadOnly=OK" -ForegroundColor Green
     return @{
         matchedChecksums = $csMatches.Count
         lastMatchedFrame = $lastMatchedFrame
@@ -369,12 +397,37 @@ function Invoke-VanillaReplayPlayback(
     }
 }
 
+Assert-NoHangingRwProcess -KillIfFound
+
+if ($ReplayFile -ne "") {
+    $resolvedReplay = (Resolve-Path -LiteralPath $ReplayFile).Path
+    $rawTag = [System.IO.Path]::GetFileNameWithoutExtension($resolvedReplay)
+    $safeTag = ($rawTag -replace '[^A-Za-z0-9._-]', '_')
+    if (-not $safeTag) { $safeTag = "custom" }
+
+    Write-Host "========================================================================"
+    Write-Host " Standalone Vanilla .replay Verification ($Arch-bit)"
+    Write-Host " ReplayFile=$resolvedReplay"
+    if ($ExpectedEndTick -ge 0) { Write-Host " ExpectedEndTick=$ExpectedEndTick" }
+    if ($ExpectedCommands -ge 0) { Write-Host " ExpectedCommands=$ExpectedCommands" }
+    Write-Host "========================================================================"
+
+    $van = Invoke-VanillaReplayPlayback `
+        -scenarioTag $safeTag `
+        -replayFile $resolvedReplay `
+        -exportReport $null `
+        -ObjectivePattern $ExpectObjectivePattern `
+        -ExpectedEndTickOverride $ExpectedEndTick `
+        -ExpectedCommandsOverride $ExpectedCommands
+    Write-Host ""
+    Write-Host "PASS: Standalone Vanilla .replay Verification ($safeTag, $Arch-bit, frames=0->$($van['lastMatchedFrame']), cmds=$($van['issuedCommands'])) PASSED with zero desyncs!" -ForegroundColor Green
+    exit 0
+}
+
 Write-Host "========================================================================"
 Write-Host " Phase 4 Vanilla .replay Export & Unmodified Steam Verification ($Arch-bit)"
 Write-Host " Scenario=$Scenario | Seed=$FixedSeed"
 Write-Host "========================================================================"
-
-Assert-NoHangingRwProcess -KillIfFound
 
 $summaryLines = New-Object System.Collections.Generic.List[string]
 $summaryLines.Add("arch=$Arch")
@@ -487,7 +540,7 @@ if ($Scenario -eq "all" -or $Scenario -eq "victory") {
         throw "Mission 1 replay_export_victory did not reach Victory on $Arch-bit!"
     }
 
-    $van = Invoke-VanillaReplayPlayback -scenarioTag "victory" -replayFile $vicReplay -exportReport $rep -ExpectObjectivePattern 'MapTrigger-Debug \(objective_base_wiped_out type:objective\): objective met'
+    $van = Invoke-VanillaReplayPlayback -scenarioTag "victory" -replayFile $vicReplay -exportReport $rep -ObjectivePattern 'MapTrigger-Debug \(objective_base_wiped_out type:objective\): objective met'
     $summaryLines.Add("victoryPassed=true")
     $summaryLines.Add("victoryTick=$($rep['victoryTick'])")
     $summaryLines.Add("victoryIgtMs=$($rep['victoryIgtMs'])")

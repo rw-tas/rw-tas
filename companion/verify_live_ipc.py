@@ -539,12 +539,40 @@ def main() -> int:
         for tr in hunt_res.results:
             assert tr.error == "" and tr.tick == 90 and tr.player_credits > 0.0, f"Bad seed trial: {tr}"
             assert isinstance(tr.ai_summary, str) and len(tr.ai_summary) > 0, f"Missing ai_summary: {tr}"
-        # Restore original movie commands & seed cleanly
-        client.replace_all_commands(
+        # Restore original movie commands & seed cleanly — also verifies v1.3.1 server-side
+        # non-Tick-0 headerChanged re-seeding (auto-rewinds to T0 & re-seeds without double-rerecord)
+        # and explicit clearUnits / clearCheckpoints isolation.
+        st_before_restore = client.get_state()
+        assert int(st_before_restore["tick"]) > 0 and int(st_before_restore["seed"]) != orig_seed, (
+            f"Expected post-hunt tick>0 and seed!={orig_seed}, got {st_before_restore}"
+        )
+        rr_before = int(st_before_restore["movie"]["rerecordCount"])
+        rep_restore = client.replace_all_commands(
             orig_cmds,
             increment_rerecord=False,
             auto_resync=False,
             initial_seed=orig_seed,
+        )
+        assert rep_restore.get("headerChanged") is True and rep_restore.get("rewoundToTickZero") is True, (
+            f"Expected server-side T0 rewind on non-T0 seed change: {rep_restore}"
+        )
+        st_after_restore = client.get_state()
+        assert int(st_after_restore["tick"]) == 0, f"Expected tick=0 after seed change: {st_after_restore}"
+        assert int(st_after_restore["seed"]) == orig_seed, f"Expected seed={orig_seed}, got {st_after_restore}"
+        assert int(st_after_restore["movie"]["rerecordCount"]) == rr_before, (
+            f"Server-side T0 re-seed must not bump rerecordCount: before={rr_before}, after={st_after_restore['movie']}"
+        )
+        rep_clear = client.replace_all_commands(
+            orig_cmds,
+            increment_rerecord=False,
+            auto_resync=False,
+            clear_units=True,
+            clear_checkpoints=True,
+        )
+        assert int(rep_clear.get("unitCount", -1)) == 0, f"Expected clearUnits -> 0 units: {rep_clear}"
+        mv_after_clear = client.get_movie()
+        assert len(mv_after_clear.get("units", [])) == 0 and len(mv_after_clear.get("checkpoints", [])) == 0, (
+            f"Expected empty units/checkpoints after clearUnits/clearCheckpoints: {mv_after_clear}"
         )
 
         print(

@@ -836,6 +836,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     pool: ParallelWorkerPool | None = None
     try:
         base_commands, header, client = _load_cli_baseline(args)
+        hdr_ai_diff = header.get("aiDifficulty")
+        eff_ai_difficulty: int | None = (
+            int(args.ai_difficulty)
+            if args.ai_difficulty is not None
+            else (int(hdr_ai_diff) if hdr_ai_diff is not None else None)
+        )
         workers = max(1, int(args.workers))
         if workers > 1:
             lcfg = load_launcher_config(auto_detect=True)
@@ -847,7 +853,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 worker_count=workers,
                 launcher_config=lcfg,
                 map_path=map_path,
-                ai_difficulty=args.ai_difficulty,
+                ai_difficulty=eff_ai_difficulty,
                 base_port=args.base_port,
             )
             worker_clients: Sequence[TasClientProtocol] = pool.start()
@@ -859,7 +865,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 auto_cutoff=bool(args.auto_cutoff or args.eval_tick <= 0),
                 max_eval_ticks=args.max_eval_ticks,
                 trial_timeout_s=args.trial_timeout,
-                ai_difficulty=args.ai_difficulty,
+                ai_difficulty=eff_ai_difficulty,
                 reactive_script_source=reactive_src,
             )
         else:
@@ -874,7 +880,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 auto_cutoff=bool(args.auto_cutoff or args.eval_tick <= 0),
                 max_eval_ticks=args.max_eval_ticks,
                 trial_timeout_s=args.trial_timeout,
-                ai_difficulty=args.ai_difficulty,
+                ai_difficulty=eff_ai_difficulty,
                 reactive_script_source=reactive_src,
             )
 
@@ -899,8 +905,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.save_best:
                 out_header = dict(header)
                 out_header["initialSeed"] = int(res.best.seed)
-                if args.ai_difficulty is not None:
-                    out_header["aiDifficulty"] = int(args.ai_difficulty)
+                if eff_ai_difficulty is not None:
+                    out_header["aiDifficulty"] = int(eff_ai_difficulty)
                 save_rwtas_file(args.save_best, RwtasMovie(header=out_header, commands=base_commands))
                 print(f"[SEED] Saved movie with seed {res.best.seed} -> {args.save_best}")
         if args.report:

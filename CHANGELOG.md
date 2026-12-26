@@ -5,6 +5,26 @@ All notable changes to **RW-TAS** are documented in this file.
 
 ---
 
+## [1.3.1] — 2026-12-26
+
+### Bug Fixes & Reliability
+- **Stale Symbolic `units` & `checkpoints` Isolation (`TasMovie`, `RwtasCodec`, `TasIpcDispatcher`, `companion/rwtas_client.py`, `companion/undo_history.py`, `companion/ui/timeline_mixin.py`, `companion/scripting.py`, `companion/ui/optimizer_mixin.py`):**
+  - Added optional `clearUnits`, `units`, and `clearCheckpoints` parameters to `movie.replaceAll`.
+  - Automatically prunes post-Tick-0 symbolic unit metadata (`firstSeenTick > 0`) and clears stale verification checkpoints whenever `initialSeed` or `aiDifficulty` changes (unless explicitly supplied), while preserving existing unit tags on same-seed edits so `movie.verify` still catches legitimate ID shifts.
+  - Clears stale unit metadata & checkpoints on fresh reactive script compiles, and snapshots/restores `movie_units` across TAStudio Undo/Redo so cross-branch Undo never leaves mismatched tags behind.
+- **Server-Side Non-Tick-0 Seed & `aiDifficulty` Re-Seeding (`TasIpcDispatcher`, `SavestateManager`):**
+  - Changing `initialSeed` or `aiDifficulty` via `movie.replaceAll` while `tick > 0` now atomically restores the Tick-0 Anchor with `preserveMovie=true` (zero movie truncation, zero double `rerecordCount`), applies the new seed / AI difficulty / `TasRng`, re-captures the Tick-0 Anchor (keeping `greenzone.getExact(0)` in sync), truncates Greenzone `> 0`, and seeks back to the previous tick without a redundant reload when `autoResync=true`.
+  - Fixes Seed Hunter **Apply Seed** (both `Auto-Resync` on and off), single-worker Seed Hunter cleanup restore, and cross-seed Undo/Redo uniformly.
+- **Thread-Safe Sandboxed Script `print()` (`companion/scripting.py`):**
+  - Removed all 4 process-global `contextlib.redirect_stdout` / `redirect_stderr` blocks across `run_script_source`, `run_reactive_compile_source`, and `run_optimizer_script_source`, replacing them with per-execution sandbox `print()` callables (lock-protected for parallel optimizer threads) so concurrent reactive compiles and parallel sweeps never race on `sys.stdout`/`sys.stderr` (and blocking custom `file=` arguments).
+- **`aiDifficulty` Propagation Parity (`companion/optimizer.py`, `companion/ui/optimizer_mixin.py`, `companion/seed_hunter.py`):**
+  - Forwarded `header["aiDifficulty"]` into `ParallelWorkerPool` across CLI Optimizer, GUI Optimizer tab, and CLI Seed Hunter (`--movie` fallback when `--ai-difficulty` is omitted).
+- **Script IDE Completion Audit & Standalone Vanilla Replay Verifier (`companion/script_ide.py`, `scripts/verify-vanilla-replay.ps1`):**
+  - Completed `UNIT_DICT_KEYS` autocomplete across all 33 `memory.units` base + `includeDetails=true` fields (adding `buildProgress`, `tag`, `shield`, `maxShield`, `energy`, `isTree`, `canAttack`, `attackRange`, `sightRange`, `fogVisible`, `isEnemy`, `cooldown`, `warmup`, `targetScanTimer`, `stuckTimer`).
+  - Added standalone `-ReplayFile` (plus optional `-ExpectedEndTick`, `-ExpectedCommands`, `-ExpectObjectivePattern`) parameters to `scripts/verify-vanilla-replay.ps1` so any exported `.replay` can be verified directly in unmodified vanilla Steam RW.
+
+---
+
 ## [1.3.0] — 2026-12-21
 
 ### Hidden RW Engine Intel (Strictly Read-Only & Multiplayer-Locked)

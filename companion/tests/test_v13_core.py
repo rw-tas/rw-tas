@@ -1406,6 +1406,195 @@ def run(params, ctx):
         self.assertEqual(parsed.workers, 4)
         self.assertEqual(parsed.ai_difficulty, 2)
 
+    def test_v131_reactive_compile_thread_safety_no_stdout_mutation(self) -> None:
+        import sys
+        from concurrent.futures import ThreadPoolExecutor
+
+        from companion.scripting import (
+            TasScriptContext,
+            run_reactive_compile_source,
+            run_script_source,
+        )
+
+        orig_stdout = sys.stdout
+        orig_stderr = sys.stderr
+
+        # Verify custom file= to print() is blocked by sandbox
+        bad_ok, bad_out, _ = run_script_source("print('x', file=123)\n", TasScriptContext())
+        self.assertFalse(bad_ok)
+        self.assertIn("file=", bad_out)
+
+        def _worker(idx: int) -> tuple[bool, str, list[dict[str, Any]], bool]:
+            cli = _ReactiveSimFakeClient()
+            src = (
+                f"print('worker-{idx}-start')\n"
+                "ctx.move(ctx.tick, [10], 100.0, 200.0)\n"
+                "ctx.step(5)\n"
+                f"print('worker-{idx}-end', ctx.tick)\n"
+            )
+            ok, out, cmds = run_reactive_compile_source(
+                src,
+                cli,
+                base_commands=[],
+                start_tick=0,
+                seed=idx + 1,
+                max_live_ticks=50,
+            )
+            same_stdio = (sys.stdout is orig_stdout) and (sys.stderr is orig_stderr)
+            return ok, out, cmds, same_stdio
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [pool.submit(_worker, i) for i in range(16)]
+            results = [f.result() for f in futs]
+
+        self.assertIs(sys.stdout, orig_stdout)
+        self.assertIs(sys.stderr, orig_stderr)
+        for idx, (ok, out, cmds, same_stdio) in enumerate(results):
+            self.assertTrue(ok, f"worker {idx} failed: {out}")
+            self.assertTrue(same_stdio)
+            self.assertEqual(out.strip(), f"worker-{idx}-start\nworker-{idx}-end 5")
+            self.assertEqual(len(cmds), 1)
+
+    def test_v131_replace_all_wire_metadata_and_ai_difficulty_propagation(self) -> None:
+        from companion.optimizer import _create_cli_runner
+        from companion.rwtas_client import RwTasClient
+        from companion.script_ide import UNIT_DICT_KEYS
+        from companion.seed_hunter import main as seed_hunter_main
+
+        # 1. RwTasClient.replace_all_commands wire payload includes clearUnits/units/clearCheckpoints
+        captured_calls: list[tuple[str, dict[str, Any]]] = []
+
+        class _CaptureClient(RwTasClient):
+            def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> Any:
+                _ = timeout
+                captured_calls.append((method, dict(params or {})))
+                return {"ok": True}
+
+        cap = _CaptureClient()
+        cap.replace_all_commands([], clear_units=True, clear_checkpoints=True)
+        self.assertEqual(captured_calls[-1][0], "movie.replaceAll")
+        self.assertTrue(captured_calls[-1][1].get("clearUnits"))
+        self.assertTrue(captured_calls[-1][1].get("clearCheckpoints"))
+
+        sample_units = [{"record": "unit", "id": 10, "tag": "tank#1", "type": "tank", "team": 0, "tick": 0}]
+        cap.replace_all_commands([], units=sample_units, checkpoints={"60": "abc"})
+        self.assertEqual(captured_calls[-1][1].get("units"), sample_units)
+        self.assertNotIn("clearUnits", captured_calls[-1][1])
+        self.assertEqual(captured_calls[-1][1].get("checkpoints"), {"60": "abc"})
+
+        # 2. optimizer._create_cli_runner forwards header['aiDifficulty'] to ParallelWorkerPool
+        pool_kwargs_seen: list[dict[str, Any]] = []
+
+        class _DummyPool:
+            def __init__(self, **kw: Any) -> None:
+                pool_kwargs_seen.append(dict(kw))
+
+            def start(self) -> list[Any]:
+                return [_ReactiveSimFakeClient(), _ReactiveSimFakeClient()]
+
+            def stop(self) -> None:
+                pass
+
+        ns = mock.MagicMock(
+            workers=2,
+            arch="64",
+            base_port=44200,
+            baseline_tick=0,
+            eval_tick=60,
+            trial_timeout=10.0,
+            objective="combat_advantage",
+            max_eval_ticks=1000,
+        )
+        with mock.patch("companion.parallel_optimizer.ParallelWorkerPool", _DummyPool):
+            _runner, _cli, _pool = _create_cli_runner(
+                ns,
+                [],
+                {"mapPath": "maps/m1.tmx", "initialSeed": 19, "aiDifficulty": -2},
+                None,
+                False,
+            )
+        self.assertEqual(len(pool_kwargs_seen), 1)
+        self.assertEqual(pool_kwargs_seen[0]["ai_difficulty"], -2)
+        self.assertEqual(pool_kwargs_seen[0]["fixed_seed"], 19)
+
+        # 3. seed_hunter.main inherits header['aiDifficulty'] when --ai-difficulty is omitted
+        pool_kwargs_seen.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            mv_path = Path(tmp) / "m1.rwtas"
+            mv_path.write_text(
+                json.dumps(
+                    {
+                        "record": "header",
+                        "formatVersion": 1,
+                        "mapPath": "maps/m1.tmx",
+                        "initialSeed": 19,
+                        "aiDifficulty": -2,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            out_mv_path = Path(tmp) / "best.rwtas"
+            with mock.patch("companion.seed_hunter.ParallelWorkerPool", _DummyPool):
+                rc = seed_hunter_main(
+                    [
+                        "--movie",
+                        str(mv_path),
+                        "--seeds",
+                        "19,20",
+                        "--eval-tick",
+                        "30",
+                        "--workers",
+                        "2",
+                        "--save-best",
+                        str(out_mv_path),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(pool_kwargs_seen), 1)
+            self.assertEqual(pool_kwargs_seen[0]["ai_difficulty"], -2)
+            saved_hdr = json.loads(out_mv_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(saved_hdr["aiDifficulty"], -2)
+
+        # 4. UNIT_DICT_KEYS covers all base + includeDetails keys from memory.units
+        unit_keys = {item.label for item in UNIT_DICT_KEYS}
+        expected_keys = {
+            "id",
+            "tag",
+            "type",
+            "team",
+            "x",
+            "y",
+            "z",
+            "facing",
+            "vx",
+            "vy",
+            "hp",
+            "maxHp",
+            "shield",
+            "maxShield",
+            "energy",
+            "buildProgress",
+            "dead",
+            "selected",
+            "isBuilding",
+            "isTree",
+            "canAttack",
+            "attackRange",
+            "sightRange",
+            "fogVisible",
+            "isEnemy",
+            "cooldown",
+            "warmup",
+            "targetScanTimer",
+            "stuckTimer",
+            "turrets",
+            "factory",
+            "waypoints",
+            "path",
+        }
+        self.assertTrue(expected_keys.issubset(unit_keys), f"Missing UNIT_DICT_KEYS: {expected_keys - unit_keys}")
+
 
 if __name__ == "__main__":
     unittest.main()

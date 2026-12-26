@@ -403,9 +403,42 @@ SAFE_BUILTINS: dict[str, Any] = {
 }
 
 
-def _make_safe_builtins(seeded_random: types.ModuleType | None = None) -> dict[str, Any]:
+def _make_sandbox_print(
+    buf: io.StringIO,
+    lock: threading.Lock | None = None,
+) -> Callable[..., None]:
+    """Returns a thread-safe per-execution `print()` writing into `buf` without mutating global `sys.stdout`."""
+
+    def _sandbox_print(
+        *args: Any,
+        sep: str | None = " ",
+        end: str | None = "\n",
+        file: Any = None,
+        flush: bool = False,
+    ) -> None:
+        if file is not None:
+            raise ScriptSecurityError("Passing custom 'file=' to print() is not allowed in TAS scripts.")
+        _ = flush
+        sep_s = " " if sep is None else str(sep)
+        end_s = "\n" if end is None else str(end)
+        text = sep_s.join(str(a) for a in args) + end_s
+        if lock is not None:
+            with lock:
+                buf.write(text)
+        else:
+            buf.write(text)
+
+    return _sandbox_print
+
+
+def _make_safe_builtins(
+    seeded_random: types.ModuleType | None = None,
+    print_fn: Callable[..., None] | None = None,
+) -> dict[str, Any]:
     builtins_map = dict(SAFE_BUILTINS)
     builtins_map["__import__"] = _make_safe_import(seeded_random)
+    if print_fn is not None:
+        builtins_map["print"] = print_fn
     return builtins_map
 
 
@@ -1338,21 +1371,21 @@ def run_script_source(
         return False, f"[SECURITY / SYNTAX BLOCKED] {exc}", 0
 
     seeded_rng = _build_seeded_random_module(seed)
+    print_fn = _make_sandbox_print(buf)
     env: dict[str, Any] = {
-        "__builtins__": _make_safe_builtins(seeded_rng),
+        "__builtins__": _make_safe_builtins(seeded_rng, print_fn=print_fn),
         "ctx": ctx,
         "math": math,
         "json": json,
         "random": seeded_rng,
     }
     try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            _run_with_trace_guard(
-                lambda: exec(code, env, env),
-                timeout_s=timeout_s,
-                max_steps=max_steps,
-                cancel_event=cancel_event,
-            )
+        _run_with_trace_guard(
+            lambda: exec(code, env, env),
+            timeout_s=timeout_s,
+            max_steps=max_steps,
+            cancel_event=cancel_event,
+        )
         flushed = ctx.flush()
         return True, buf.getvalue(), flushed
     except ScriptTimeoutError as exc:
@@ -1361,6 +1394,27 @@ def run_script_source(
         return False, (f"{prefix}\n{msg}" if prefix else msg), 0
     except Exception:
         return False, buf.getvalue() + "\n" + traceback.format_exc(), 0
+
+
+def _replace_client_commands_compat(
+    client: Any,
+    commands: list[dict[str, Any]],
+    *,
+    fresh_movie: bool,
+) -> None:
+    rep_fn = getattr(client, "replace_all_commands", None)
+    if not callable(rep_fn):
+        return
+    try:
+        rep_fn(
+            commands,
+            increment_rerecord=False,
+            auto_resync=False,
+            clear_units=fresh_movie,
+            clear_checkpoints=fresh_movie,
+        )
+    except TypeError:
+        rep_fn(commands, increment_rerecord=False, auto_resync=False)
 
 
 def _prepare_reactive_client(
@@ -1386,16 +1440,12 @@ def _prepare_reactive_client(
 
     if base_commands is not None:
         init_cmds = copy.deepcopy(base_commands)
-        rep_fn = getattr(client, "replace_all_commands", None)
-        if callable(rep_fn):
-            rep_fn(init_cmds, increment_rerecord=False, auto_resync=False)
+        _replace_client_commands_compat(client, init_cmds, fresh_movie=(len(init_cmds) == 0))
     else:
         get_mv_fn = getattr(client, "get_movie", None)
         init_cmds = list(get_mv_fn().get("commands", [])) if (start_tick is None and callable(get_mv_fn)) else []
         if start_tick is not None:
-            rep_fn = getattr(client, "replace_all_commands", None)
-            if callable(rep_fn):
-                rep_fn(init_cmds, increment_rerecord=False, auto_resync=False)
+            _replace_client_commands_compat(client, init_cmds, fresh_movie=(len(init_cmds) == 0))
 
     if start_tick is not None:
         eff_start = max(0, int(start_tick))
@@ -1459,20 +1509,20 @@ def run_reactive_compile_source(
             base_commands=init_cmds,
         )
         seeded_rng = _build_seeded_random_module(seed)
+        print_fn = _make_sandbox_print(buf)
         env: dict[str, Any] = {
-            "__builtins__": _make_safe_builtins(seeded_rng),
+            "__builtins__": _make_safe_builtins(seeded_rng, print_fn=print_fn),
             "ctx": ctx,
             "math": math,
             "json": json,
             "random": seeded_rng,
         }
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            _run_with_trace_guard(
-                lambda: exec(code, env, env),
-                timeout_s=timeout_s,
-                max_steps=max_steps,
-                cancel_event=cancel_event,
-            )
+        _run_with_trace_guard(
+            lambda: exec(code, env, env),
+            timeout_s=timeout_s,
+            max_steps=max_steps,
+            cancel_event=cancel_event,
+        )
         ctx.flush()
         compiled = _normalize_compiled_commands(init_cmds + ctx.get_compiled_commands())
         return True, buf.getvalue(), compiled
@@ -1487,6 +1537,7 @@ def run_reactive_compile_source(
 def _build_optimizer_script_env(
     probe_ctx: TasScriptContext,
     seeded_rng: types.ModuleType,
+    print_fn: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
     from .optimizer import (
         Choice,
@@ -1500,7 +1551,7 @@ def _build_optimizer_script_env(
     )
 
     env: dict[str, Any] = {
-        "__builtins__": _make_safe_builtins(seeded_rng),
+        "__builtins__": _make_safe_builtins(seeded_rng, print_fn=print_fn),
         "ctx": probe_ctx,
         "math": math,
         "json": json,
@@ -1592,6 +1643,7 @@ def _make_thread_isolated_callbacks(
     has_run: bool,
     has_score: bool,
     has_prune: bool,
+    print_fn: Callable[..., None] | None = None,
 ) -> tuple[
     Callable[[dict[str, Any], TasScriptContext], None] | None,
     Callable[[dict[str, Any], TasScriptContext], None] | None,
@@ -1606,7 +1658,9 @@ def _make_thread_isolated_callbacks(
         if ns is None:
             seeded = _build_seeded_random_module(base_seed)
             ns = _build_optimizer_script_env(
-                TasScriptContext(client=probe_client, default_team=default_team), seeded
+                TasScriptContext(client=probe_client, default_team=default_team),
+                seeded,
+                print_fn=print_fn,
             )
             _run_with_trace_guard(
                 lambda: exec(code, ns, ns),
@@ -1700,6 +1754,8 @@ def run_optimizer_script_source(
     from .parallel_optimizer import ParallelTasOptimizer, ParallelWorkerPool
 
     buf = io.StringIO()
+    buf_lock = threading.Lock()
+    print_fn = _make_sandbox_print(buf, lock=buf_lock)
     try:
         tree = validate_script_source(source)
         code = compile(tree, _OPT_SCRIPT_FILENAME, "exec")
@@ -1708,21 +1764,23 @@ def run_optimizer_script_source(
 
     probe_ctx = TasScriptContext(client=client, default_team=default_team)
     seeded_rng = _build_seeded_random_module(42)
-    env = _build_optimizer_script_env(probe_ctx, seeded_rng)
+    env = _build_optimizer_script_env(probe_ctx, seeded_rng, print_fn=print_fn)
     try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            _run_with_trace_guard(
-                lambda: exec(code, env, env),
-                timeout_s=script_timeout_s,
-                max_steps=script_max_steps,
-                cancel_event=cancel_event,
-            )
+        _run_with_trace_guard(
+            lambda: exec(code, env, env),
+            timeout_s=script_timeout_s,
+            max_steps=script_max_steps,
+            cancel_event=cancel_event,
+        )
     except ScriptTimeoutError as exc:
-        prefix = buf.getvalue()
+        with buf_lock:
+            prefix = buf.getvalue()
         msg = f"[TIMEOUT / LOOP GUARD] {exc}"
         return False, (f"{prefix}\n{msg}" if prefix else msg), None, None
     except Exception:
-        return False, buf.getvalue() + "\n" + traceback.format_exc(), None, None
+        with buf_lock:
+            prefix = buf.getvalue()
+        return False, prefix + "\n" + traceback.format_exc(), None, None
 
     err, params_list, build_fn, run_fn, score_fn, prune_fn = _validate_optimizer_exports(env)
     if err is not None:
@@ -1759,6 +1817,7 @@ def run_optimizer_script_source(
             has_run=is_reactive,
             has_score=score_fn is not None,
             has_prune=prune_fn is not None,
+            print_fn=print_fn,
         )
         builder = (
             make_script_builder(b_cb, default_team=default_team, keep_base_commands=bool(cfg["keep_base_commands"]))
@@ -1865,28 +1924,32 @@ def run_optimizer_script_source(
                 prune_interval=int(cfg["prune_interval"]),
             )
 
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            res = runner.run_search(
-                strategy=str(cfg["strategy"]),
-                param_space=params_list,
-                builder=builder,
-                objective=objective,
-                max_trials=int(cfg["max_trials"]),
-                seed=int(cfg["seed"]),
-                cancel_event=cancel_event,
-                on_trial=on_trial,
-                evaluate_baseline=True,
-                reactive_runner=reactive_runner,
-                default_team=default_team,
-                keep_base_commands=bool(cfg["keep_base_commands"]),
-            )
-        return True, buf.getvalue(), res, runner
+        res = runner.run_search(
+            strategy=str(cfg["strategy"]),
+            param_space=params_list,
+            builder=builder,
+            objective=objective,
+            max_trials=int(cfg["max_trials"]),
+            seed=int(cfg["seed"]),
+            cancel_event=cancel_event,
+            on_trial=on_trial,
+            evaluate_baseline=True,
+            reactive_runner=reactive_runner,
+            default_team=default_team,
+            keep_base_commands=bool(cfg["keep_base_commands"]),
+        )
+        with buf_lock:
+            out_txt = buf.getvalue()
+        return True, out_txt, res, runner
     except ScriptTimeoutError as exc:
-        prefix = buf.getvalue()
+        with buf_lock:
+            prefix = buf.getvalue()
         msg = f"[TIMEOUT / LOOP GUARD] {exc}"
         return False, (f"{prefix}\n{msg}" if prefix else msg), None, None
     except Exception:
-        return False, buf.getvalue() + "\n" + traceback.format_exc(), None, None
+        with buf_lock:
+            prefix = buf.getvalue()
+        return False, prefix + "\n" + traceback.format_exc(), None, None
     finally:
         if pool is not None:
             pool.stop()
