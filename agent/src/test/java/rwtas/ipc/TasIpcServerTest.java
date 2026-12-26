@@ -40,10 +40,13 @@ class TasIpcServerTest {
 
     @Test
     void originPolicyAllowsOnlyLocalOrigins() {
+        assertTrue(WebSocketCodec.isAllowedLocalOrigin(null));
         assertTrue(WebSocketCodec.isAllowedLocalOrigin("http://127.0.0.1:8080"));
         assertTrue(WebSocketCodec.isAllowedLocalOrigin("http://localhost:3000"));
-        assertTrue(WebSocketCodec.isAllowedLocalOrigin("null"));
+        assertTrue(WebSocketCodec.isAllowedLocalOrigin("http://[::1]:43980"));
+        assertFalse(WebSocketCodec.isAllowedLocalOrigin("null"));
         assertFalse(WebSocketCodec.isAllowedLocalOrigin("https://evil.example.com"));
+        assertFalse(WebSocketCodec.isAllowedLocalOrigin("http://localhost.evil.com"));
     }
 
     @Test

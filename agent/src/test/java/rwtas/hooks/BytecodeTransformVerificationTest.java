@@ -58,6 +58,7 @@ class BytecodeTransformVerificationTest {
         HookHealth hookHealth = new HookHealth();
         TasClassTransformer transformer = new TasClassTransformer(hookHealth);
         int verifiedClasses = 0;
+        int customUnitClassesVerified = 0;
         int singleplayerStepHooks = 0;
         int simTickEnterHooks = 0;
         int simTickExitHooks = 0;
@@ -105,11 +106,18 @@ class BytecodeTransformVerificationTest {
                 settingsSaveGuardHooks += counts[7];
                 commandDispatchHooks += counts[8];
                 commandDispatchExitHooks += counts[9];
+                if (internalName.startsWith(Rw115Mappings.PACKAGE_CUSTOM_UNITS_PREFIX)) {
+                    customUnitClassesVerified++;
+                }
                 verifiedClasses++;
             }
         }
 
-        assertTrue(verifiedClasses >= 11, "Expected >= 11 transformed classes (core + CommandController + Projectile + SettingsEngine + AI), got " + verifiedClasses);
+        assertTrue(verifiedClasses >= 311,
+                "Expected >= 311 transformed classes (core + AI + custom units), got " + verifiedClasses);
+        assertTrue(customUnitClassesVerified >= 300,
+                "Expected >= 300 custom-unit classes strictfp-instrumented, got " + customUnitClassesVerified);
+        assertEquals(customUnitClassesVerified, hookHealth.getCustomUnitClassesTransformed());
         assertEquals(1, singleplayerStepHooks, "GameLogic frame update must rewrite exactly 1 singleplayer step call");
         assertEquals(1, simTickEnterHooks, "GameLogic sim tick must have exactly 1 onSimTickEnter call");
         assertTrue(simTickExitHooks >= 2, "GameLogic sim tick must have onSimTickExit on normal return + catch handler");
@@ -185,27 +193,71 @@ class BytecodeTransformVerificationTest {
             assertTrue(rwtas.bridge.EngineBridge.ensureInitialized(loader),
                     "EngineBridge failed to resolve one or more Rw115Mappings symbols against game-lib.jar");
 
-            // Verify EVERY declared static Class/Field/Method/Constructor handle in RwHandles is bound (non-null)
-            Class<?> handlesClass = Class.forName("rwtas.bridge.RwHandles");
+            String[] registries = new String[]{
+                    "rwtas.bridge.CoreHandles",
+                    "rwtas.bridge.CommandHandles",
+                    "rwtas.bridge.SidecarHandles",
+                    "rwtas.bridge.TelemetryHandles",
+                    "rwtas.bridge.IntelHandles",
+                    "rwtas.bridge.ReplayHandles"
+            };
+            Class<?> cmdCtrlClass = Class.forName(Rw115Mappings.CLASS_CMD_CONTROLLER.replace('/', '.'), false, loader);
+            Class<?> netEngineClass = Class.forName(Rw115Mappings.CLASS_NET_ENGINE.replace('/', '.'), false, loader);
             int checkedHandles = 0;
-            for (java.lang.reflect.Field f : handlesClass.getDeclaredFields()) {
-                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
-                    continue;
-                }
-                Class<?> ft = f.getType();
-                if (ft == Class.class
-                        || ft == java.lang.reflect.Field.class
-                        || ft == java.lang.reflect.Method.class
-                        || ft == java.lang.reflect.Constructor.class) {
-                    f.setAccessible(true);
-                    assertNotNull(
-                            f.get(null),
-                            "RwHandles." + f.getName() + " was left null after ensureInitialized(game-lib.jar)");
-                    checkedHandles++;
+
+            for (String regName : registries) {
+                Class<?> handlesClass = Class.forName(regName);
+                java.lang.reflect.Method isReadyMethod = handlesClass.getDeclaredMethod("isReady");
+                isReadyMethod.setAccessible(true);
+                assertEquals(Boolean.TRUE, isReadyMethod.invoke(null), regName + ".isReady() must be true");
+
+                for (java.lang.reflect.Field f : handlesClass.getDeclaredFields()) {
+                    if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    Class<?> ft = f.getType();
+                    if (ft == Class.class
+                            || ft == java.lang.reflect.Field.class
+                            || ft == java.lang.reflect.Method.class
+                            || ft == java.lang.reflect.Constructor.class
+                            || ft == java.lang.invoke.MethodHandle.class) {
+                        f.setAccessible(true);
+                        Object bound = f.get(null);
+                        assertNotNull(
+                                bound,
+                                regName + "." + f.getName() + " was left null after ensureInitialized(game-lib.jar)");
+                        // Anti-abuse invariant: NEVER bind MP outgoing/incoming command queue or packet-send methods
+                        if (bound instanceof java.lang.reflect.Field) {
+                            java.lang.reflect.Field rwField = (java.lang.reflect.Field) bound;
+                            if (rwField.getDeclaringClass().equals(cmdCtrlClass)) {
+                                assertNotEquals("d", rwField.getName(),
+                                        "Bound field must NEVER target CommandController.d (MP outgoing queue)");
+                                assertNotEquals("c", rwField.getName(),
+                                        "Bound field must NEVER target CommandController.c (MP incoming queue)");
+                            }
+                        } else if (bound instanceof java.lang.reflect.Method) {
+                            java.lang.reflect.Method rwMethod = (java.lang.reflect.Method) bound;
+                            if (rwMethod.getDeclaringClass().equals(cmdCtrlClass)) {
+                                assertNotEquals("e", rwMethod.getName(),
+                                        "Bound method must NEVER target CommandController.e (MP dispatch)");
+                            }
+                            if (rwMethod.getDeclaringClass().equals(netEngineClass)) {
+                                assertTrue(
+                                        Rw115Mappings.METHOD_NET_STEP_RATE.equals(rwMethod.getName())
+                                                || Rw115Mappings.METHOD_NET_SET_STEP_RATE.equals(rwMethod.getName()),
+                                        "Bound NetworkEngine method must only be step-rate control, got "
+                                                + rwMethod.getName());
+                            }
+                        }
+                        checkedHandles++;
+                    }
                 }
             }
-            assertTrue(checkedHandles >= 300,
-                    "Expected >= 300 bound RwHandles reflection symbols, got " + checkedHandles);
+            assertTrue(checkedHandles >= 320,
+                    "Expected >= 320 bound subsystem handle symbols across all 6 registries, got " + checkedHandles);
+            assertTrue(HookHealth.global().isHealthy(),
+                    "HookHealth.global() must report healthy with zero degraded handles on real RW 1.15 game-lib.jar: "
+                            + HookHealth.global().evaluateWarnings());
         }
     }
 
@@ -224,14 +276,15 @@ class BytecodeTransformVerificationTest {
 
     private static int[] countHooksAndVerifyStrictFp(final String internalName, ClassReader cr) {
         final int[] counts = new int[10];
-        final boolean isAiClass = internalName.startsWith(Rw115Mappings.PACKAGE_AI_PREFIX);
+        final boolean isStrictFpPackage = internalName.startsWith(Rw115Mappings.PACKAGE_AI_PREFIX)
+                || internalName.startsWith(Rw115Mappings.PACKAGE_CUSTOM_UNITS_PREFIX);
 
         cr.accept(new ClassVisitor(Opcodes.ASM9) {
             @Override
             public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {
-                if (isAiClass && (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) == 0) {
+                if (isStrictFpPackage && (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) == 0) {
                     assertNotEquals(0, access & Opcodes.ACC_STRICT,
-                            "Expected ACC_STRICT on AI method " + internalName + "." + name + desc);
+                            "Expected ACC_STRICT on AI/custom-unit method " + internalName + "." + name + desc);
                 }
                 return new MethodVisitor(Opcodes.ASM9) {
                     @Override

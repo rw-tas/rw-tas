@@ -42,6 +42,15 @@ public final class MovieManager {
         Object buildEngineCommand(Object engine, TasCommand cmd);
         List<UnitTracker.LiveUnitInfo> listLiveUnits(Object engine);
 
+        /**
+         * Fast O(1) live unit count used to skip full reflective {@link #listLiveUnits} scans on
+         * unchanged ticks; defaults to {@code listLiveUnits(engine).size()} for existing test doubles.
+         */
+        default int getLiveUnitCount(Object engine) {
+            List<UnitTracker.LiveUnitInfo> units = listLiveUnits(engine);
+            return units != null ? units.size() : 0;
+        }
+
         EngineAccessor LIVE = new EngineAccessor() {
             @Override
             public int getTick(Object engine) {
@@ -122,6 +131,11 @@ public final class MovieManager {
             public List<UnitTracker.LiveUnitInfo> listLiveUnits(Object engine) {
                 return EngineBridge.listLiveUnits(engine);
             }
+
+            @Override
+            public int getLiveUnitCount(Object engine) {
+                return EngineBridge.getLiveUnitCount(engine);
+            }
         };
     }
 
@@ -145,6 +159,8 @@ public final class MovieManager {
     private int unitShiftWarnings;
     private int lintOverrideTick = -1;
     private List<TasCommand> lintOverrideCommands;
+    private int lastScannedTick = -1;
+    private int lastObservedLiveUnitCount = -1;
 
     public MovieManager(TasConfig config) {
         this(config, EngineAccessor.LIVE);
@@ -205,6 +221,10 @@ public final class MovieManager {
         return activeMovie != null ? activeMovie.getTotalCommandCount() : 0;
     }
 
+    public synchronized long getMovieRevision() {
+        return activeMovie != null ? activeMovie.getRevision() : 0L;
+    }
+
     public synchronized void setLintTickOverrides(int tick, List<TasCommand> commands) {
         this.lintOverrideTick = tick;
         this.lintOverrideCommands = commands != null ? new ArrayList<TasCommand>(commands) : null;
@@ -229,8 +249,13 @@ public final class MovieManager {
      */
     public synchronized void onLevelLoaded(Object engine, TasConfig cfg, TasRng rng) {
         unitTracker.reset();
-        List<UnitTracker.LiveUnitInfo> initialUnits = accessor.listLiveUnits(engine);
+        lastScannedTick = -1;
+        lastObservedLiveUnitCount = -1;
+        List<UnitTracker.LiveUnitInfo> initialUnits = engine != null ? accessor.listLiveUnits(engine) : null;
         List<UnitMetadata> discovered = unitTracker.scan(initialUnits, 0);
+        if (initialUnits != null) {
+            lastObservedLiveUnitCount = initialUnits.size();
+        }
 
         commandsRecorded = 0;
         commandsPlayed = 0;
@@ -350,8 +375,11 @@ public final class MovieManager {
     public synchronized TasMovie startNewRecording(Object engine, TasConfig cfg) {
         List<UnitMetadata> discovered = unitTracker.getAllKnownUnits();
         if (discovered.isEmpty() && engine != null) {
-            discovered = unitTracker.scan(accessor.listLiveUnits(engine), accessor.getTick(engine));
+            List<UnitTracker.LiveUnitInfo> liveUnits = accessor.listLiveUnits(engine);
+            discovered = unitTracker.scan(liveUnits, accessor.getTick(engine));
+            lastObservedLiveUnitCount = liveUnits != null ? liveUnits.size() : -1;
         }
+        lastScannedTick = -1;
         return startNewRecording(engine, cfg, discovered);
     }
 
@@ -405,6 +433,7 @@ public final class MovieManager {
         this.blockedPlayerCommands = 0;
         this.unitShiftWarnings = 0;
         this.movieEndNotified = false;
+        this.lastScannedTick = -1;
         TasLogger.info("Started .rwtas recording: map=" + mapPath + " seed=" + seed + " aiDiff=" + aiDiff);
         return movie;
     }
@@ -485,7 +514,7 @@ public final class MovieManager {
             return;
         }
         // Ensure newly spawned units up to this tick are known before tagging.
-        unitTracker.scan(accessor.listLiveUnits(engine), tick);
+        scanAndRegisterUnits(engine, tick, true);
         int seq = 0;
         for (int i = 0; i < playerCommands.size(); i++) {
             TasCommand captured = accessor.captureCommand(engine, playerCommands.get(i), tick, seq, unitTracker);
@@ -535,7 +564,13 @@ public final class MovieManager {
             return;
         }
         List<UnitTracker.LiveUnitInfo> liveUnits = accessor.listLiveUnits(engine);
-        unitTracker.scan(liveUnits, tick);
+        boolean recording = activeMovie != null && (mode == MovieMode.RECORD || mode == MovieMode.READ_WRITE);
+        List<UnitMetadata> newlySpawned = unitTracker.scan(liveUnits, tick);
+        lastScannedTick = tick;
+        lastObservedLiveUnitCount = liveUnits != null ? liveUnits.size() : -1;
+        if (recording && !newlySpawned.isEmpty()) {
+            registerDiscoveredPlayerUnits(engine, newlySpawned);
+        }
 
         for (int i = 0; i < scripted.size(); i++) {
             TasCommand cmd = scripted.get(i);
@@ -572,22 +607,67 @@ public final class MovieManager {
         }
     }
 
-    /** Scans newly spawned units after each simulation tick and registers player units into the active movie. */
+    /**
+     * Scans newly spawned units after each simulation tick and registers player units into the active movie.
+     *
+     * <p>Skips full reflective {@link EngineAccessor#listLiveUnits} scans completely in {@code OFF} mode,
+     * avoids duplicate scans on ticks already scanned by command dispatch, and gates unchanged-count ticks
+     * via fast {@link EngineAccessor#getLiveUnitCount}.</p>
+     */
     public synchronized void onAfterSimTick(Object engine) {
         if (engine == null) {
             return;
         }
+        if (mode == MovieMode.OFF) {
+            lastScannedTick = -1;
+            lastObservedLiveUnitCount = -1;
+            return;
+        }
         int tick = accessor.getTick(engine);
-        int playerTeamId = accessor.getPlayerTeamId(engine);
-        List<UnitMetadata> newlySpawned = unitTracker.scan(accessor.listLiveUnits(engine), tick);
-        if (activeMovie != null && (mode == MovieMode.RECORD || mode == MovieMode.READ_WRITE)) {
-            for (int i = 0; i < newlySpawned.size(); i++) {
-                UnitMetadata u = newlySpawned.get(i);
-                if (u.teamId == playerTeamId) {
-                    activeMovie.registerUnit(u);
-                }
-            }
+        boolean recording = activeMovie != null && (mode == MovieMode.RECORD || mode == MovieMode.READ_WRITE);
+        int liveCount = accessor.getLiveUnitCount(engine);
+        boolean countChanged = lastObservedLiveUnitCount < 0
+                || liveCount < 0
+                || liveCount != lastObservedLiveUnitCount;
+        boolean alreadyScannedThisTick = tick == lastScannedTick;
+
+        boolean shouldScan;
+        if (alreadyScannedThisTick) {
+            shouldScan = countChanged;
+        } else if (recording) {
+            shouldScan = lastScannedTick < 0 || countChanged;
+        } else {
+            shouldScan = countChanged;
+        }
+
+        if (shouldScan) {
+            scanAndRegisterUnits(engine, tick, recording);
+        }
+        if (recording) {
             activeMovie.getHeader().advanceTotalTicks(tick);
+        }
+    }
+
+    private void scanAndRegisterUnits(Object engine, int tick, boolean registerPlayerUnits) {
+        List<UnitTracker.LiveUnitInfo> liveUnits = accessor.listLiveUnits(engine);
+        List<UnitMetadata> newlySpawned = unitTracker.scan(liveUnits, tick);
+        lastScannedTick = tick;
+        lastObservedLiveUnitCount = liveUnits != null ? liveUnits.size() : -1;
+        if (registerPlayerUnits && !newlySpawned.isEmpty()) {
+            registerDiscoveredPlayerUnits(engine, newlySpawned);
+        }
+    }
+
+    private void registerDiscoveredPlayerUnits(Object engine, List<UnitMetadata> newlySpawned) {
+        if (activeMovie == null) {
+            return;
+        }
+        int playerTeamId = accessor.getPlayerTeamId(engine);
+        for (int i = 0; i < newlySpawned.size(); i++) {
+            UnitMetadata u = newlySpawned.get(i);
+            if (u.teamId == playerTeamId) {
+                activeMovie.registerUnit(u);
+            }
         }
     }
 
@@ -607,8 +687,12 @@ public final class MovieManager {
      */
     public synchronized void onSavestateLoaded(Object engine, int restoredTick, TasRuntime runtime, boolean preserveMovie) {
         clearLintTickOverrides();
+        lastScannedTick = -1;
+        lastObservedLiveUnitCount = -1;
         if (engine != null) {
-            unitTracker.resyncAfterSavestateLoad(accessor.listLiveUnits(engine), restoredTick);
+            List<UnitTracker.LiveUnitInfo> restoredUnits = accessor.listLiveUnits(engine);
+            unitTracker.resyncAfterSavestateLoad(restoredUnits, restoredTick);
+            lastObservedLiveUnitCount = restoredUnits != null ? restoredUnits.size() : -1;
         }
         if (activeMovie == null || mode == MovieMode.OFF) {
             return;
@@ -719,6 +803,7 @@ public final class MovieManager {
         }
         if (mode == MovieMode.PLAYBACK) {
             mode = MovieMode.READ_WRITE;
+            lastScannedTick = -1;
             return "MOVIE MODE: READ+WRITE (RR:" + activeMovie.getHeader().getRerecordCount() + ")";
         }
         if (mode == MovieMode.READ_WRITE || mode == MovieMode.RECORD) {

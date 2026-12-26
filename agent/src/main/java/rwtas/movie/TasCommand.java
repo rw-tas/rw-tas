@@ -174,21 +174,23 @@ public final class TasCommand {
         return Float.floatToIntBits(a.floatValue()) == Float.floatToIntBits(b.floatValue());
     }
 
-    @Override
-    public boolean equals(Object obj) {
-        if (this == obj) {
+    /**
+     * Compares all gameplay-relevant command fields while ignoring display-only {@link #unitTags}.
+     * Used by {@link TasMovie#findEarliestDiffTick} so cosmetic tag backfills/edits never invalidate
+     * Greenzone snapshots.
+     */
+    public boolean equalsGameplay(TasCommand o) {
+        if (this == o) {
             return true;
         }
-        if (!(obj instanceof TasCommand)) {
+        if (o == null) {
             return false;
         }
-        TasCommand o = (TasCommand) obj;
         return tick == o.tick
                 && seq == o.seq
                 && teamId == o.teamId
                 && objEq(commandingPlayerId, o.commandingPlayerId)
                 && Arrays.equals(unitIds, o.unitIds)
-                && Arrays.equals(unitTags, o.unitTags)
                 && objEq(waypoint, o.waypoint)
                 && objEq(actionId, o.actionId)
                 && floatObjEq(actionX, o.actionX)
@@ -207,6 +209,18 @@ public final class TasCommand {
                 && Float.floatToIntBits(systemStepRate) == Float.floatToIntBits(o.systemStepRate)
                 && Float.floatToIntBits(systemFloatT) == Float.floatToIntBits(o.systemFloatT)
                 && systemAction == o.systemAction;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (!(obj instanceof TasCommand)) {
+            return false;
+        }
+        TasCommand o = (TasCommand) obj;
+        return equalsGameplay(o) && Arrays.equals(unitTags, o.unitTags);
     }
 
     @Override

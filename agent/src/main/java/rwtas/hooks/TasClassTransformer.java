@@ -87,6 +87,9 @@ public final class TasClassTransformer implements ClassFileTransformer {
         if (className.startsWith(Rw115Mappings.PACKAGE_AI_PREFIX)) {
             return transformAiClass(loader, className, originalBytes);
         }
+        if (className.startsWith(Rw115Mappings.PACKAGE_CUSTOM_UNITS_PREFIX)) {
+            return transformCustomUnitClass(loader, className, originalBytes);
+        }
         return null;
     }
 
@@ -586,6 +589,29 @@ public final class TasClassTransformer implements ClassFileTransformer {
         if (rngSites[0] > 0) {
             TasLogger.info("Instrumented AI class " + className + " (strictfp + " + rngSites[0] + " RNG site(s)).");
         }
+        return cw.toByteArray();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4b. Custom Units Package (strictfp Enforcement for 32-bit x87 / 64-bit SSE2 Parity)
+    // -------------------------------------------------------------------------
+    private byte[] transformCustomUnitClass(ClassLoader loader, final String className, byte[] originalBytes) {
+        ClassReader cr = new ClassReader(originalBytes);
+        ClassWriter cw = new SafeClassWriter(cr, 0, loader);
+
+        ClassVisitor cv = new ClassVisitor(ASM_API, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {
+                int patchedAccess = access;
+                if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) == 0) {
+                    patchedAccess = access | Opcodes.ACC_STRICT;
+                }
+                return super.visitMethod(patchedAccess, name, desc, sig, ex);
+            }
+        };
+
+        cr.accept(cv, 0);
+        hookHealth.recordCustomUnitClass();
         return cw.toByteArray();
     }
 

@@ -1,6 +1,7 @@
 package rwtas.hud;
 
 import rwtas.bridge.EngineBridge;
+import rwtas.bridge.SingleplayerSessionGuard;
 import rwtas.bridge.SlickGraphicsBridge;
 import rwtas.core.HookHealth;
 import rwtas.core.TasMode;
@@ -115,7 +116,7 @@ public final class SlickHudOverlay {
     }
 
     public void render(Object slickGame, Object container, Object graphics, TasRuntime runtime) {
-        if (!runtime.getConfig().isEnabled() || runtime.isMultiplayerLocked()) {
+        if (runtime == null || !runtime.getConfig().isEnabled() || runtime.isMultiplayerLocked()) {
             return;
         }
         Object engine = EngineBridge.getEngineFromSlick(slickGame);
@@ -131,11 +132,42 @@ public final class SlickHudOverlay {
                 ensureColors();
                 warningBannerBottomY = renderHealthWarningBanner(graphics, health);
             }
-            if (!EngineBridge.isInTasEligibleMatch(engine)) {
-                return;
-            }
         }
-        if (!EngineBridge.isInTasEligibleMatch(engine)) {
+        SingleplayerSessionGuard guard = EngineBridge.verifySingleplayerSession(engine);
+        if (guard == null) {
+            return;
+        }
+        renderMatchHud(guard, graphics, engine, runtime, health, warningBannerBottomY);
+    }
+
+    /**
+     * Renders in-match HUD and tactical/waypoint overlays strictly gated by a non-null
+     * {@link SingleplayerSessionGuard}; fails closed immediately if {@code guard} is null or mismatched.
+     */
+    public void renderMatchHud(
+            SingleplayerSessionGuard guard, Object graphics, Object engine, TasRuntime runtime) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || graphics == null
+                || runtime == null
+                || runtime.isMultiplayerLocked()) {
+            return;
+        }
+        renderMatchHud(guard, graphics, engine, runtime, runtime.getHookHealth(), 12.0f);
+    }
+
+    private void renderMatchHud(
+            SingleplayerSessionGuard guard,
+            Object graphics,
+            Object engine,
+            TasRuntime runtime,
+            HookHealth health,
+            float warningBannerBottomY) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || graphics == null
+                || runtime == null
+                || runtime.isMultiplayerLocked()) {
             return;
         }
         if (!SlickGraphicsBridge.ensureInitialized(graphics)) {
@@ -143,6 +175,7 @@ public final class SlickHudOverlay {
         }
         if (waypointOverlayEnabled || attackRangeRingsEnabled || sightRangeRingsEnabled || astarPathsEnabled) {
             waypointOverlayRenderer.render(
+                    guard,
                     graphics,
                     engine,
                     runtime,

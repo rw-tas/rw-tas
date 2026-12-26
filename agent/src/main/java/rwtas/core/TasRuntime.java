@@ -46,6 +46,7 @@ public final class TasRuntime {
 
     private volatile boolean tasActiveInMatch;
     private volatile boolean multiplayerLocked;
+    private volatile boolean trialMode;
     private volatile String lastStatusMessage;
     private volatile long lastStatusTimestampMs;
     private volatile StateHasher.Snapshot lastSnapshot;
@@ -206,14 +207,37 @@ public final class TasRuntime {
         return multiplayerLocked;
     }
 
+    /** Side-effect-free static check for multiplayer lock without forcing runtime initialization. */
+    public static boolean isCurrentlyMultiplayerLocked() {
+        TasRuntime current = instance;
+        return current != null && current.multiplayerLocked;
+    }
+
+    /** Side-effect-free static check for trial mode without forcing runtime initialization. */
+    public static boolean isCurrentlyTrialMode() {
+        TasRuntime current = instance;
+        return current != null && !current.multiplayerLocked && current.trialMode;
+    }
+
+    public boolean isTrialMode() {
+        return !multiplayerLocked && trialMode;
+    }
+
+    /** Enables or disables lightweight trial mode (suppresses throwaway auto-Greenzone & trails during Workers=1 sweeps). */
+    public void setTrialMode(boolean enabled) {
+        this.trialMode = !multiplayerLocked && enabled;
+    }
+
     /**
      * Immediately disarms all TAS hooks, seeks, linters, replay exports, pending savestates,
-     * and speed/pause overrides whenever multiplayer or a network lobby is active.
+     * trial mode, unit trails, and speed/pause overrides whenever multiplayer or a network lobby is active.
      */
     public void disarmForMultiplayer() {
         boolean firstEntry = !this.multiplayerLocked;
         this.tasActiveInMatch = false;
         this.multiplayerLocked = true;
+        this.trialMode = false;
+        EngineBridge.invalidateFrameSessionCache();
         if (this.seekController.isActive()) {
             this.seekController.cancel(this, "multiplayer_lock");
         }

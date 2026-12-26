@@ -2,7 +2,8 @@
 
 Zero third-party dependencies (pure Python 3.10+ stdlib).
 Collects environment metadata, live HookHealth/state summary (when connected),
-scrubbed `rw-tas.log`, and scrubbed local preferences/hotkeys into a single ZIP archive.
+scrubbed `rw-tas.log`, scrubbed Python companion `tastudio.log`, and scrubbed local
+preferences/hotkeys into a single ZIP archive.
 Strictly refuses to write inside Steam's read-only Rusted Warfare directory and never
 includes any Steam files, `.rwtas` runs, `.replay` exports, or credentials.
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .launcher import LauncherConfig, find_agent_jar, is_valid_rw_install_dir, resolve_base_dir
+from .logging_setup import default_companion_log_path, get_active_log_path
 from .preferences import (
     UserPreferences,
     _assert_outside_steam_dir,
@@ -269,6 +271,7 @@ def export_diagnostic_bundle(
     latest_state: dict[str, Any] | None = None,
     connected: bool = False,
     log_file: Path | None = None,
+    companion_log_file: Path | None = None,
     preferences_file: Path | None = None,
     hotkeys_file: Path | None = None,
     max_log_bytes: int = DEFAULT_MAX_LOG_BYTES,
@@ -283,6 +286,16 @@ def export_diagnostic_bundle(
 
     root = Path(base_dir).resolve() if base_dir is not None else resolve_base_dir()
     resolved_log = log_file if log_file is not None else (root / "logs" / "rw-tas.log")
+    if companion_log_file is not None:
+        resolved_companion_log: Path | None = Path(companion_log_file)
+    else:
+        default_comp = default_companion_log_path(root)
+        if default_comp.is_file():
+            resolved_companion_log = default_comp
+        elif base_dir is None:
+            resolved_companion_log = get_active_log_path()
+        else:
+            resolved_companion_log = None
     resolved_prefs = preferences_file if preferences_file is not None else default_preferences_path(root)
     resolved_hotkeys = hotkeys_file if hotkeys_file is not None else default_hotkeys_path(root)
 
@@ -306,11 +319,20 @@ def export_diagnostic_bundle(
             included.append("environment.json")
 
             if resolved_log.is_file():
-                scrubbed_log, log_truncated = _read_scrubbed_log_tail(
+                scrubbed_log, agent_log_truncated = _read_scrubbed_log_tail(
                     resolved_log, steam_rw_dir=steam_dir, max_bytes=max_log_bytes
                 )
+                log_truncated = log_truncated or agent_log_truncated
                 zf.writestr("logs/rw-tas.log", scrubbed_log.encode("utf-8"))
                 included.append("logs/rw-tas.log")
+
+            if resolved_companion_log is not None and resolved_companion_log.is_file():
+                scrubbed_comp_log, comp_log_truncated = _read_scrubbed_log_tail(
+                    resolved_companion_log, steam_rw_dir=steam_dir, max_bytes=max_log_bytes
+                )
+                log_truncated = log_truncated or comp_log_truncated
+                zf.writestr("logs/tastudio.log", scrubbed_comp_log.encode("utf-8"))
+                included.append("logs/tastudio.log")
 
             if resolved_prefs.is_file():
                 try:

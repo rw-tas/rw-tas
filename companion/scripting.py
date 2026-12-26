@@ -18,8 +18,10 @@ Security model (defense in depth for untrusted / copy-pasted scripts):
 from __future__ import annotations
 
 import ast
+import builtins
 import contextlib
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -30,6 +32,7 @@ import threading
 import time
 import traceback
 import types
+import weakref
 from collections.abc import Callable, Iterable, Sequence
 from types import FrameType
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -54,6 +57,9 @@ DEFAULT_REACTIVE_MAX_STEPS = 2_000_000
 _SCRIPT_FILENAME = "<rwtas-script>"
 _OPT_SCRIPT_FILENAME = "<rwtas-optimizer-script>"
 _SANDBOX_FILENAMES = frozenset({_SCRIPT_FILENAME, _OPT_SCRIPT_FILENAME})
+_SANDBOX_MODULE_NAME = "_rwtas_sandbox_script"
+_SANDBOX_MODULE = types.ModuleType(_SANDBOX_MODULE_NAME)
+sys.modules.setdefault(_SANDBOX_MODULE_NAME, _SANDBOX_MODULE)
 _T = TypeVar("_T")
 
 _REACTIVE_CTX_METHODS = frozenset({"step", "advance_until", "wait_for_credits", "wait_for_spawn"})
@@ -80,8 +86,31 @@ SAFE_IMPORT_MODULES = frozenset(
         "functools",
         "collections",
         "typing",
+        "dataclasses",
     }
 )
+
+_ALLOWED_DATACLASS_IMPORTS = frozenset({"dataclass", "field"})
+
+_ALLOWED_CLASS_DICT_DUNDERS = frozenset(
+    {
+        "__module__",
+        "__qualname__",
+        "__doc__",
+        "__dict__",
+        "__weakref__",
+        "__annotations__",
+        "__annotate__",
+        "__annotate_func__",
+        "__annotations_cache__",
+        "__firstlineno__",
+        "__static_attributes__",
+        "__init__",
+    }
+)
+
+_SANDBOX_CLASSES_LOCK = threading.Lock()
+_SANDBOX_CLASSES: weakref.WeakSet[type] = weakref.WeakSet()
 
 BLOCKED_ATTR_NAMES = frozenset(
     {
@@ -227,6 +256,161 @@ def _safe_pow(base: Any, exp: Any, mod: Any = None) -> Any:
     return pow(base, exp, mod)
 
 
+def _register_sandbox_class(cls: type) -> None:
+    with _SANDBOX_CLASSES_LOCK:
+        _SANDBOX_CLASSES.add(cls)
+
+
+def _is_sandbox_class(cls: Any) -> bool:
+    if not isinstance(cls, type):
+        return False
+    with _SANDBOX_CLASSES_LOCK:
+        return cls in _SANDBOX_CLASSES
+
+
+def _audit_sandbox_class_dict(cls: type) -> None:
+    for attr_name in cls.__dict__:
+        if attr_name.startswith("__"):
+            if attr_name not in _ALLOWED_CLASS_DICT_DUNDERS:
+                raise ScriptSecurityError(
+                    f"Blocked restricted dunder attribute/method '{attr_name}' on class '{cls.__name__}' "
+                    "(only '__init__' is permitted)."
+                )
+        elif attr_name in BLOCKED_ATTR_NAMES:
+            raise ScriptSecurityError(
+                f"Blocked restricted attribute/method '{attr_name}' on class '{cls.__name__}'."
+            )
+
+
+def _audit_dataclass_annotations(cls: type) -> None:
+    annotations = getattr(cls, "__annotations__", None)
+    if not isinstance(annotations, dict):
+        return
+    for field_name in annotations:
+        if (
+            not isinstance(field_name, str)
+            or not field_name.isidentifier()
+            or field_name.startswith("__")
+            or field_name in BLOCKED_ATTR_NAMES
+            or field_name in BLOCKED_NAMES
+        ):
+            raise ScriptSecurityError(
+                f"Blocked restricted @dataclass field name '{field_name}' on class '{cls.__name__}'."
+            )
+
+
+def _safe_build_class(func: Any, name: Any, *bases: Any, **kwargs: Any) -> type:
+    """Restricted `__build_class__` allowing only plain/user-inherited helper classes with `__init__`."""
+    if kwargs:
+        raise ScriptSecurityError(
+            "Class keyword arguments (including metaclass=...) are not allowed in TAS scripts."
+        )
+    if (
+        not isinstance(name, str)
+        or not name.isidentifier()
+        or name.startswith("__")
+        or name in BLOCKED_NAMES
+    ):
+        raise ScriptSecurityError(f"Blocked restricted class name '{name}' (sandbox protection).")
+    if len(bases) > 4:
+        raise ScriptSecurityError("Class has too many base classes (max 4 allowed in TAS scripts).")
+    for base in bases:
+        if not _is_sandbox_class(base):
+            base_name = getattr(base, "__name__", repr(base))
+            raise ScriptSecurityError(
+                f"Blocked unsafe base class '{base_name}'. Only zero-base classes or user classes "
+                "defined in the same TAS script may be subclassed."
+            )
+    cls: type = builtins.__build_class__(func, name, *bases)
+    if len(cls.__mro__) > 8:
+        raise ScriptSecurityError("Class inheritance hierarchy exceeds maximum depth (8).")
+    _audit_sandbox_class_dict(cls)
+    _register_sandbox_class(cls)
+    return cls
+
+
+def _safe_field(
+    *,
+    default: Any = dataclasses.MISSING,
+    default_factory: Any = dataclasses.MISSING,
+    init: bool = True,
+    repr: bool = True,
+    compare: bool = True,
+    kw_only: Any = dataclasses.MISSING,
+    **extra: Any,
+) -> Any:
+    """Restricted `dataclasses.field` wrapper for sandboxed helper dataclasses."""
+    if extra:
+        bad = ", ".join(sorted(extra.keys()))
+        raise ScriptSecurityError(f"Blocked unsupported field() keyword argument(s): {bad}.")
+    if default_factory is not dataclasses.MISSING and not callable(default_factory):
+        raise TypeError("field(default_factory=...) requires a callable")
+    kwargs: dict[str, Any] = {
+        "init": bool(init),
+        "repr": bool(repr),
+        "compare": bool(compare),
+    }
+    if default is not dataclasses.MISSING:
+        kwargs["default"] = default
+    if default_factory is not dataclasses.MISSING:
+        kwargs["default_factory"] = default_factory
+    if kw_only is not dataclasses.MISSING:
+        kwargs["kw_only"] = bool(kw_only)
+    return dataclasses.field(**kwargs)
+
+
+def _safe_dataclass(
+    cls: Any = None,
+    /,
+    *,
+    init: bool = True,
+    repr: bool = True,
+    eq: bool = True,
+    order: bool = False,
+    frozen: bool = False,
+    kw_only: bool = False,
+    **extra: Any,
+) -> Any:
+    """Restricted `@dataclass` decorator restricted exclusively to sandboxed user helper classes."""
+    if extra:
+        bad = ", ".join(sorted(extra.keys()))
+        raise ScriptSecurityError(f"Blocked unsupported @dataclass keyword argument(s): {bad}.")
+
+    def _wrap(target_cls: Any) -> Any:
+        if not _is_sandbox_class(target_cls):
+            raise ScriptSecurityError(
+                "@dataclass may only decorate user-defined classes declared in the TAS script."
+            )
+        _audit_sandbox_class_dict(target_cls)
+        _audit_dataclass_annotations(target_cls)
+        result = dataclasses.dataclass(
+            target_cls,
+            init=bool(init),
+            repr=bool(repr),
+            eq=bool(eq),
+            order=bool(order),
+            frozen=bool(frozen),
+            kw_only=bool(kw_only),
+        )
+        _register_sandbox_class(result)
+        return result
+
+    if cls is None:
+        return _wrap
+    return _wrap(cls)
+
+
+def _build_safe_dataclasses_module() -> types.ModuleType:
+    """Builds an isolated `dataclasses` module proxy exposing ONLY safe `dataclass` and `field`."""
+    mod = types.ModuleType("dataclasses")
+    mod.dataclass = _safe_dataclass  # type: ignore[attr-defined]
+    mod.field = _safe_field  # type: ignore[attr-defined]
+    return mod
+
+
+_SAFE_DATACLASSES_MODULE = _build_safe_dataclasses_module()
+
+
 def _build_seeded_random_module(seed: int) -> types.ModuleType:
     """Builds an isolated deterministic `random` module proxy backed by `random.Random(seed)`."""
     rng = random.Random(int(seed))
@@ -350,6 +534,16 @@ def _make_safe_import(seeded_random: types.ModuleType | None = None) -> Callable
             if name != "random":
                 raise ScriptSecurityError(f"Blocked unsafe submodule import '{name}'.")
             return seeded_random
+        if root == "dataclasses":
+            if name != "dataclasses":
+                raise ScriptSecurityError(f"Blocked unsafe submodule import '{name}'.")
+            for sym in fromlist or ():
+                if sym not in _ALLOWED_DATACLASS_IMPORTS:
+                    raise ScriptSecurityError(
+                        f"Blocked restricted import 'from dataclasses import {sym}'. "
+                        "Only 'dataclass' and 'field' are allowed."
+                    )
+            return _SAFE_DATACLASSES_MODULE
         return __import__(name, globals_, locals_, fromlist, 0)
 
     return _safe_import_inner
@@ -360,6 +554,7 @@ _safe_import = _make_safe_import(None)
 
 SAFE_BUILTINS: dict[str, Any] = {
     "__import__": _safe_import,
+    "__build_class__": _safe_build_class,
     "abs": abs,
     "all": all,
     "any": any,
@@ -471,9 +666,102 @@ def _validate_import_from(node: ast.ImportFrom, lineno: int | None) -> None:
             raise ScriptSecurityError(
                 f"Importing private symbol '{alias.name}' is not allowed.", lineno=lineno
             )
+        if root == "dataclasses" and alias.name not in _ALLOWED_DATACLASS_IMPORTS:
+            raise ScriptSecurityError(
+                f"Blocked restricted import 'from dataclasses import {alias.name}'. "
+                "Only 'dataclass' and 'field' are allowed.",
+                lineno=lineno,
+            )
 
 
-def _validate_ast_node(node: ast.AST) -> None:
+def _validate_class_def(node: ast.ClassDef, user_class_names: frozenset[str], lineno: int | None) -> None:
+    if node.name.startswith("__") or node.name in BLOCKED_NAMES:
+        raise ScriptSecurityError(
+            f"Defining restricted class '{node.name}' is not allowed.",
+            lineno=lineno,
+        )
+    if node.keywords:
+        raise ScriptSecurityError(
+            "Class keyword arguments (including metaclass=...) are not allowed in TAS scripts.",
+            lineno=lineno,
+        )
+    for base in node.bases:
+        if (
+            not isinstance(base, ast.Name)
+            or base.id.startswith("__")
+            or base.id in BLOCKED_NAMES
+            or base.id not in user_class_names
+        ):
+            base_desc = base.id if isinstance(base, ast.Name) else type(base).__name__
+            raise ScriptSecurityError(
+                f"Inheriting from '{base_desc}' is not allowed; only plain classes or user classes "
+                "defined in the same TAS script may be subclassed.",
+                lineno=lineno,
+            )
+    for stmt in node.body:
+        stmt_line = getattr(stmt, "lineno", lineno)
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in BLOCKED_ATTR_NAMES:
+            raise ScriptSecurityError(
+                f"Defining restricted method '{stmt.name}' on class '{node.name}' is not allowed.",
+                lineno=stmt_line,
+            )
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.target.id in BLOCKED_ATTR_NAMES:
+                raise ScriptSecurityError(
+                    f"Defining restricted attribute '{stmt.target.id}' on class '{node.name}' is not allowed.",
+                    lineno=stmt_line,
+                )
+        elif isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id in BLOCKED_ATTR_NAMES:
+                    raise ScriptSecurityError(
+                        f"Defining restricted attribute '{target.id}' on class '{node.name}' is not allowed.",
+                        lineno=stmt_line,
+                    )
+
+
+def _validate_ast_dunder_nodes(
+    node: ast.AST,
+    allowed_init_fn_ids: frozenset[int],
+    lineno: int | None,
+) -> None:
+    if isinstance(node, ast.FunctionDef) and node.name.startswith("__"):
+        if id(node) not in allowed_init_fn_ids:
+            raise ScriptSecurityError(
+                f"Defining dunder function '{node.name}' is not allowed "
+                "(only '__init__' inside a class is permitted).",
+                lineno=lineno,
+            )
+    elif isinstance(node, ast.AsyncFunctionDef) and node.name.startswith("__"):
+        raise ScriptSecurityError(
+            f"Defining dunder async function '{node.name}' is not allowed.",
+            lineno=lineno,
+        )
+    elif isinstance(node, ast.arg) and node.arg.startswith("__"):
+        raise ScriptSecurityError(
+            f"Blocked restricted parameter name '{node.arg}' (sandbox protection).",
+            lineno=lineno,
+        )
+    elif isinstance(node, ast.keyword) and node.arg is not None and node.arg.startswith("__"):
+        raise ScriptSecurityError(
+            f"Blocked restricted keyword argument '{node.arg}' (sandbox protection).",
+            lineno=lineno,
+        )
+    elif isinstance(node, ast.MatchClass):
+        for attr in node.kwd_attrs:
+            if attr.startswith("__") or attr in BLOCKED_ATTR_NAMES:
+                raise ScriptSecurityError(
+                    f"Blocked restricted pattern attribute '{attr}' (sandbox protection).",
+                    lineno=lineno,
+                )
+
+
+def _validate_ast_node(
+    node: ast.AST,
+    *,
+    allowed_init_fn_ids: frozenset[int] = frozenset(),
+    user_class_names: frozenset[str] = frozenset(),
+) -> None:
     lineno = getattr(node, "lineno", None)
     if isinstance(node, ast.Import):
         _validate_import(node, lineno)
@@ -491,15 +779,15 @@ def _validate_ast_node(node: ast.AST) -> None:
                 f"Blocked restricted builtin/identifier '{node.id}' (sandbox protection).",
                 lineno=lineno,
             )
-    elif isinstance(node, ast.FunctionDef) and node.name.startswith("__"):
-        raise ScriptSecurityError(f"Defining dunder function '{node.name}' is not allowed.", lineno=lineno)
-    elif isinstance(node, ast.ClassDef) and node.name.startswith("__"):
-        raise ScriptSecurityError(f"Defining dunder class '{node.name}' is not allowed.", lineno=lineno)
+    elif isinstance(node, ast.ClassDef):
+        _validate_class_def(node, user_class_names, lineno)
     elif isinstance(node, ast.ExceptHandler) and node.type is None:
         raise ScriptSecurityError(
             "Bare 'except:' is not allowed in TAS scripts; use 'except Exception:' instead.",
             lineno=lineno,
         )
+    else:
+        _validate_ast_dunder_nodes(node, allowed_init_fn_ids, lineno)
 
 
 def validate_script_source(source: str) -> ast.Module:
@@ -512,8 +800,25 @@ def validate_script_source(source: str) -> ast.Module:
     if len(source) > MAX_SCRIPT_CHARS:
         raise ScriptSecurityError(f"Script exceeds maximum allowed size ({MAX_SCRIPT_CHARS} chars).")
     tree = ast.parse(source, filename=_SCRIPT_FILENAME, mode="exec")
-    for node in ast.walk(tree):
-        _validate_ast_node(node)
+    all_nodes = list(ast.walk(tree))
+    user_class_names = frozenset(
+        n.name
+        for n in all_nodes
+        if isinstance(n, ast.ClassDef) and not n.name.startswith("__") and n.name not in BLOCKED_NAMES
+    )
+    allowed_init_fn_ids = frozenset(
+        id(stmt)
+        for n in all_nodes
+        if isinstance(n, ast.ClassDef)
+        for stmt in n.body
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__"
+    )
+    for node in all_nodes:
+        _validate_ast_node(
+            node,
+            allowed_init_fn_ids=allowed_init_fn_ids,
+            user_class_names=user_class_names,
+        )
     return tree
 
 
@@ -1373,11 +1678,14 @@ def run_script_source(
     seeded_rng = _build_seeded_random_module(seed)
     print_fn = _make_sandbox_print(buf)
     env: dict[str, Any] = {
+        "__name__": _SANDBOX_MODULE_NAME,
         "__builtins__": _make_safe_builtins(seeded_rng, print_fn=print_fn),
         "ctx": ctx,
         "math": math,
         "json": json,
         "random": seeded_rng,
+        "dataclass": _safe_dataclass,
+        "field": _safe_field,
     }
     try:
         _run_with_trace_guard(
@@ -1511,11 +1819,14 @@ def run_reactive_compile_source(
         seeded_rng = _build_seeded_random_module(seed)
         print_fn = _make_sandbox_print(buf)
         env: dict[str, Any] = {
+            "__name__": _SANDBOX_MODULE_NAME,
             "__builtins__": _make_safe_builtins(seeded_rng, print_fn=print_fn),
             "ctx": ctx,
             "math": math,
             "json": json,
             "random": seeded_rng,
+            "dataclass": _safe_dataclass,
+            "field": _safe_field,
         }
         _run_with_trace_guard(
             lambda: exec(code, env, env),
@@ -1551,11 +1862,14 @@ def _build_optimizer_script_env(
     )
 
     env: dict[str, Any] = {
+        "__name__": _SANDBOX_MODULE_NAME,
         "__builtins__": _make_safe_builtins(seeded_rng, print_fn=print_fn),
         "ctx": probe_ctx,
         "math": math,
         "json": json,
         "random": seeded_rng,
+        "dataclass": _safe_dataclass,
+        "field": _safe_field,
         "IntRange": IntRange,
         "FloatRange": FloatRange,
         "Choice": Choice,

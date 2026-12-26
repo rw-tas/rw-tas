@@ -5,6 +5,28 @@ All notable changes to **RW-TAS** are documented in this file.
 
 ---
 
+## [1.3.2] — 2026-12-26
+
+### IPC Safety, Non-Blocking I/O & Telemetry Diet
+- **Non-Blocking Outbound WebSocket I/O (`TasIpcServer`):** Moved `MinimalJson.stringify` and socket writes off Slick2D's main simulation thread into a bounded per-client outbound queue (`64` messages) with a dedicated writer thread (`rw-tas-ipc-writer-*`) and latest-wins stale `telemetry` coalescing so a slow or stalled client can never freeze Rusted Warfare.
+- **Greenzone & Movie Payload Diet (`GreenzoneBuffer`, `TasMovie`, `StateSnapshotBuilder`, `companion/rwtas_client.py`):** Added monotonic `greenzone.version` (`knownGreenzoneVersion` / `includeGreenzoneTicks` gating in `state.get` and per-client tracking in `telemetry` broadcasts) to avoid re-serializing up to 2,000 Greenzone ticks on every poll, plus monotonic `movie.revision` so TAStudio detects in-place same-length command edits immediately.
+- **RPC Cancellation, Timeouts & Strict Origin Validation (`TasIpcServer`, `WebSocketCodec`):** Added atomic `PendingRpc` cancellation so timed-out or disconnected RPCs never mutate engine state later, aligned per-method server/client timeouts (`30 s` for `replay.import` and `hash.capture`; `5 s` default), enforced a `5 s` handshake `SO_TIMEOUT`, eliminated the accept-loop `MAX_CLIENTS` TOCTOU race, and tightened `WebSocketCodec.isAllowedLocalOrigin` to parse exact scheme + host + optional `:port` while rejecting literal `"null"`, `file://`, userinfo, and suffix-spoofed origins (e.g. `http://localhost.evil.com`).
+- **Decomposed IPC Dispatcher (`rwtas.ipc`):** Split monolithic `TasIpcDispatcher` into focused package-private handlers (`ControlIpcHandler`, `MovieIpcHandler`, `MemoryIpcHandler`, `SavestateReplayIpcHandler`, `StateSnapshotBuilder`).
+
+### Hardened Singleplayer-Only Lock & Defense-in-Depth Audit
+- **Expanded RW 1.15 Network-State Audit & `SingleplayerSessionGuard` (`EngineBridge`, `SingleplayerSessionGuard`, `TasRuntime`):** Expanded fail-closed network-state detection across LAN, Steam relay, dedicated server, lobby, spectator, and mid-game-join flags (keeping offline Campaign, Survival, and Skirmish unaffected), introduced package-private `SingleplayerSessionGuard` tokens issued exclusively by `EngineBridge.verifySingleplayerSession` and required by `TelemetryBridge`, `IntelTelemetryBridge`, `CommandBridge`, `SidecarBridge`, `WaypointOverlayRenderer`, and `SlickHudOverlay`, and added automated invariant tests (`MappingIsolationTest`, `MultiplayerLockAndHealthTest`, `BytecodeTransformVerificationTest`) confirming RW-TAS never binds multiplayer outgoing command queues or packet-send APIs and immediately clears `UnitTrailBuffer` and companion cached intel/unit state on multiplayer lockout.
+
+### Per-Tick Performance, Determinism Edge Cases & Scripting Sandbox
+- **Per-Tick Hot-Path Optimization (`MovieManager`, `EngineHooks`, `EngineBridge`, `SavestateManager`, `TasRuntime`, `companion/optimizer.py`, `companion/seed_hunter.py`):** Gated `MovieManager.onAfterSimTick`'s full `listLiveUnits()` scan to recording or live unit-count changes (backed by O(1) `EngineBridge.getLiveUnitCount`), added `control.setTrialMode` (multiplayer-locked `-32010`) to suppress throwaway auto-Greenzone snapshots and `UnitTrailBuffer` capture during single-worker (`Workers=1`) Optimizer and Seed Hunter sweeps with `try/finally` restoration, cached per-frame singleplayer session checks once per Slick2D frame, and migrated hot `simTick`/`getTick` reflection calls to `MethodHandle`.
+- **Custom-Unit `strictfp`, Sidecar-Bound State Hashes & Tag-Free Diffing (`TasClassTransformer`, `StateHasher`, `SavestateSidecar`, `TasMovie`):** Extended `ACC_STRICT` (`strictfp`) bytecode instrumentation to custom-unit logic classes for 32-bit x87 vs. 64-bit SSE2 parity on modded/custom-unit maps, mixed a deterministic SHA-256 digest of `SavestateSidecar` directly into `StateHasher.combinedSha256` so sidecar desyncs surface on the exact diverging tick, and updated `TasMovie.findEarliestDiffTick` (`TasCommand.equalsGameplay`) to ignore display-only `unitTags` so cosmetic tag edits never invalidate Greenzone snapshots.
+- **Safe Helper Classes & `@dataclass` in Script Sandbox (`companion/scripting.py`):** Selectively allowed pure helper classes and `@dataclass` (with `__init__` only) inside sandboxed scripts for clean multi-phase reactive campaign policies, while statically and at runtime blocking metaclasses, non-sandbox bases, dangerous dunder attributes/methods, and pattern-matching escapes.
+
+### Architecture, Companion Stability & Diagnostics
+- **Fault-Isolated `RwHandles` & Modular `MovieLinter` (`rwtas.bridge`, `rwtas.movie`):** Split `RwHandles` into 6 fault-isolated, field-type-checked subsystem registries (`CoreHandles`, `CommandHandles`, `SidecarHandles`, `TelemetryHandles`, `IntelHandles`, `ReplayHandles`) reporting degraded optional handles to `HookHealth` without disabling `EngineBridge`, and decomposed `MovieLinter` into `LintIntentAnalyzer`, `LintRemapResolver`, `LintUntaggedMatcher`, and `LintReportBuilder`.
+- **Serialized Companion RPC Executor & Rotating Error Log (`companion/ui/host_protocol.py`, `companion/tastudio_app.py`, `companion/logging_setup.py`, `companion/diagnostics.py`):** Replaced unbounded daemon thread-per-RPC/poll spawning with a single `SerializedRpcExecutor` + in-flight poll guards + explicit `TaStudioHostProtocol`, added a rotating Python companion error log (`logs/tastudio.log`, strictly refusing writes inside Steam), logged background UI/RPC exceptions instead of swallowing them, and bundled path-scrubbed `tastudio.log` inside **Export Diagnostics...**.
+
+---
+
 ## [1.3.1] — 2026-12-26
 
 ### Bug Fixes & Reliability

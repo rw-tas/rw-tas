@@ -36,6 +36,8 @@ class MovieManagerTest {
         int aiDifficulty = 0;
         int playerTeamId = 0;
         String mapPath = "maps/normal/m1.tmx";
+        int listLiveUnitsCalls = 0;
+        int getLiveUnitCountCalls = 0;
         final List<Object> pending = new ArrayList<Object>();
         final List<UnitTracker.LiveUnitInfo> liveUnits = new ArrayList<UnitTracker.LiveUnitInfo>();
     }
@@ -126,7 +128,16 @@ class MovieManagerTest {
 
             @Override
             public List<UnitTracker.LiveUnitInfo> listLiveUnits(Object engine) {
-                return new ArrayList<UnitTracker.LiveUnitInfo>(((FakeEngine) engine).liveUnits);
+                FakeEngine fe = (FakeEngine) engine;
+                fe.listLiveUnitsCalls++;
+                return new ArrayList<UnitTracker.LiveUnitInfo>(fe.liveUnits);
+            }
+
+            @Override
+            public int getLiveUnitCount(Object engine) {
+                FakeEngine fe = (FakeEngine) engine;
+                fe.getLiveUnitCountCalls++;
+                return fe.liveUnits.size();
             }
         };
     }
@@ -329,5 +340,196 @@ class MovieManagerTest {
         mm.onLevelLoaded(eng, cfg, rng);
         assertEquals(MovieMode.OFF, mm.getMode());
         assertNull(mm.getActiveMovie());
+    }
+
+    @Test
+    void onAfterSimTickGatesReflectiveUnitScansAcrossModesAndCommandTicks() {
+        FakeEngine eng = new FakeEngine();
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(10L, "builder", 0, 100.0f, 100.0f, true, false, false));
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(20L, "tank", 1, 500.0f, 500.0f, true, false, false));
+
+        TasConfig cfg = TasConfig.load("pauseAtMovieEnd=false");
+        TasRng rng = new TasRng(12345L);
+        TickController clock = new TickController(1.0f, 32, 12_000_000L, false);
+        MovieManager mm = new MovieManager(cfg, fakeAccessor());
+
+        // Initially OFF: getMovieRevision() == 0 and onAfterSimTick skips listLiveUnits completely.
+        mm.onLevelLoaded(eng, cfg, rng);
+        assertEquals(MovieMode.OFF, mm.getMode());
+        assertEquals(0L, mm.getMovieRevision());
+        eng.listLiveUnitsCalls = 0;
+        eng.getLiveUnitCountCalls = 0;
+        for (int t = 1; t <= 10; t++) {
+            eng.tick = t;
+            mm.onAfterSimTick(eng);
+        }
+        assertEquals(0, eng.listLiveUnitsCalls, "OFF mode must never call listLiveUnits()");
+        assertEquals(0, eng.getLiveUnitCountCalls, "OFF mode must skip getLiveUnitCount() too");
+
+        // Prepare a movie with a recorded command at tick 5 and reload at T0 in PLAYBACK.
+        TasMovie movie = mm.startNewRecording(eng, cfg);
+        movie.addCommand(moveCmd(5, 10L, 200.0f, 200.0f));
+        assertTrue(mm.getMovieRevision() > 0L);
+
+        eng.tick = 0;
+        mm.armLoadedMovie(eng, rng, movie, MovieMode.PLAYBACK);
+        mm.onLevelLoaded(eng, cfg, rng);
+        assertEquals(MovieMode.PLAYBACK, mm.getMode());
+
+        // PLAYBACK ticks 1..4 with unchanged unit count: 0 listLiveUnits() scans!
+        eng.listLiveUnitsCalls = 0;
+        eng.getLiveUnitCountCalls = 0;
+        for (int t = 1; t <= 4; t++) {
+            eng.tick = t;
+            mm.onAfterSimTick(eng);
+        }
+        assertEquals(0, eng.listLiveUnitsCalls, "PLAYBACK must skip listLiveUnits when unit count is unchanged");
+        assertEquals(4, eng.getLiveUnitCountCalls, "PLAYBACK should only poll fast getLiveUnitCount");
+
+        // Tick 5 command tick: injectRecordedCommands scans once, then onAfterSimTick avoids duplicate scan.
+        eng.tick = 5;
+        eng.pending.clear();
+        eng.listLiveUnitsCalls = 0;
+        mm.onBeforeCommandDispatch(eng, clock);
+        assertEquals(1, eng.listLiveUnitsCalls, "Command tick dispatch scans live units once");
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "onAfterSimTick must not duplicate scan on same command tick");
+
+        // Tick 6: new unit spawns (count 2 -> 3) -> PLAYBACK rescans once, then tick 7 skips again.
+        eng.tick = 6;
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(30L, "scout", 0, 150.0f, 150.0f, true, false, false));
+        eng.listLiveUnitsCalls = 0;
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "PLAYBACK must rescan when live unit count changes");
+        assertNotNull(mm.getUnitTracker().getById(30L), "Newly spawned unit should be tracked after count change");
+        eng.tick = 7;
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "Subsequent unchanged tick in PLAYBACK skips listLiveUnits");
+
+        // RECORD mode: first tick after load/savestate scans, unchanged ticks skip, newly spawned player unit registers.
+        eng.liveUnits.clear();
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(10L, "builder", 0, 100.0f, 100.0f, true, false, false));
+        eng.tick = 0;
+        TasMovie recMovie = mm.startNewRecording(eng, cfg);
+        eng.listLiveUnitsCalls = 0;
+        eng.tick = 1;
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "First tick after recording start/load scans once");
+        eng.tick = 2;
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "Unchanged RECORD tick skips listLiveUnits");
+
+        // Spawn a new player unit + enemy unit at tick 3 -> count changes -> scans & registers player unit only.
+        eng.tick = 3;
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(40L, "heavyTank", 0, 220.0f, 220.0f, true, false, false));
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(41L, "heavyTank", 1, 820.0f, 820.0f, true, false, false));
+        mm.onAfterSimTick(eng);
+        assertEquals(2, eng.listLiveUnitsCalls, "RECORD must rescan when unit count changes");
+        assertNotNull(recMovie.getUnitMetadata(40L), "Newly spawned player unit must be registered in active movie");
+        assertNull(recMovie.getUnitMetadata(41L), "Enemy unit must not be registered as a player unit");
+
+        // Savestate load resets tracking so first tick after savestate in READ_WRITE scans once, then skips.
+        mm.armLoadedMovie(eng, rng, recMovie, MovieMode.READ_WRITE);
+        mm.onSavestateLoaded(eng, 2, null, true);
+        eng.listLiveUnitsCalls = 0;
+        eng.tick = 3;
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "First tick after savestate in READ_WRITE scans once");
+        eng.tick = 4;
+        mm.onAfterSimTick(eng);
+        assertEquals(1, eng.listLiveUnitsCalls, "Subsequent unchanged tick in READ_WRITE skips listLiveUnits");
+    }
+
+    @Test
+    void defaultGetLiveUnitCountFallsBackToListLiveUnitsSize() {
+        FakeEngine eng = new FakeEngine();
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(1L, "builder", 0, 10.0f, 10.0f, true, false, false));
+        eng.liveUnits.add(new UnitTracker.LiveUnitInfo(2L, "tank", 0, 20.0f, 20.0f, true, false, false));
+
+        MovieManager.EngineAccessor legacyDelegate = fakeAccessor();
+        MovieManager.EngineAccessor legacyOnly = new MovieManager.EngineAccessor() {
+            @Override
+            public int getTick(Object engine) {
+                return legacyDelegate.getTick(engine);
+            }
+
+            @Override
+            public int getGlobalSeed(Object engine) {
+                return legacyDelegate.getGlobalSeed(engine);
+            }
+
+            @Override
+            public void setGlobalSeed(Object engine, int seed) {
+                legacyDelegate.setGlobalSeed(engine, seed);
+            }
+
+            @Override
+            public String getMapPath(Object engine) {
+                return legacyDelegate.getMapPath(engine);
+            }
+
+            @Override
+            public String computeMapHash(Object engine) {
+                return legacyDelegate.computeMapHash(engine);
+            }
+
+            @Override
+            public String getGameModeName(Object engine) {
+                return legacyDelegate.getGameModeName(engine);
+            }
+
+            @Override
+            public String getRwVersion(Object engine) {
+                return legacyDelegate.getRwVersion(engine);
+            }
+
+            @Override
+            public int getAiDifficulty(Object engine) {
+                return legacyDelegate.getAiDifficulty(engine);
+            }
+
+            @Override
+            public void syncAiDifficulty(Object engine, int difficulty) {
+                legacyDelegate.syncAiDifficulty(engine, difficulty);
+            }
+
+            @Override
+            public int getPlayerTeamId(Object engine) {
+                return legacyDelegate.getPlayerTeamId(engine);
+            }
+
+            @Override
+            public List<MovieHeader.ModEntry> getEnabledMods(Object engine) {
+                return legacyDelegate.getEnabledMods(engine);
+            }
+
+            @Override
+            public List<Object> getPendingCommandList(Object engine) {
+                return legacyDelegate.getPendingCommandList(engine);
+            }
+
+            @Override
+            public boolean isPlayerCommand(Object engine, Object rwCommand) {
+                return legacyDelegate.isPlayerCommand(engine, rwCommand);
+            }
+
+            @Override
+            public TasCommand captureCommand(Object engine, Object rwCommand, int tick, int seq, UnitTracker tracker) {
+                return legacyDelegate.captureCommand(engine, rwCommand, tick, seq, tracker);
+            }
+
+            @Override
+            public Object buildEngineCommand(Object engine, TasCommand cmd) {
+                return legacyDelegate.buildEngineCommand(engine, cmd);
+            }
+
+            @Override
+            public List<UnitTracker.LiveUnitInfo> listLiveUnits(Object engine) {
+                return legacyDelegate.listLiveUnits(engine);
+            }
+        };
+
+        assertEquals(2, legacyOnly.getLiveUnitCount(eng));
+        assertEquals(1, eng.listLiveUnitsCalls);
     }
 }

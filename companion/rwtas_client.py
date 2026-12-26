@@ -12,6 +12,10 @@ import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .logging_setup import get_companion_logger
+
+_LOG = get_companion_logger("client")
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OPCODE_CONT = 0x0
 OPCODE_TEXT = 0x1
@@ -185,7 +189,7 @@ class RwTasClient:
             try:
                 self.on_disconnect()
             except Exception:
-                pass
+                _LOG.warning("Unhandled error in on_disconnect callback", exc_info=True)
 
     def _recv_loop(self) -> None:
         frag_buf: bytearray | None = None
@@ -247,7 +251,7 @@ class RwTasClient:
             try:
                 self.on_notification(str(msg["method"]), msg.get("params"))
             except Exception:
-                pass
+                _LOG.warning("Unhandled error in on_notification callback for '%s'", msg.get("method"), exc_info=True)
 
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> Any:
         if not self.connected:
@@ -287,8 +291,20 @@ class RwTasClient:
     def ping(self) -> dict[str, Any]:
         return self.call("ping")
 
-    def get_state(self) -> dict[str, Any]:
-        return self.call("state.get")
+    def get_state(
+        self,
+        include_greenzone_ticks: bool = True,
+        known_greenzone_version: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if not include_greenzone_ticks:
+            params["includeGreenzoneTicks"] = False
+        if known_greenzone_version is not None:
+            params["knownGreenzoneVersion"] = int(known_greenzone_version)
+        return self.call("state.get", params) if params else self.call("state.get")
+
+    def set_trial_mode(self, enabled: bool) -> dict[str, Any]:
+        return self.call("control.setTrialMode", {"enabled": bool(enabled)})
 
     def subscribe_telemetry(self, interval_ms: int = 100, include_units: bool = False) -> dict[str, Any]:
         return self.call("telemetry.subscribe", {"intervalMs": interval_ms, "includeUnits": include_units})
@@ -640,13 +656,18 @@ class RwTasClient:
             params["astarPaths"] = bool(astar_paths)
         return self.call("overlay.setConfig", params)
 
-    def capture_hash(self, include_dump: bool = False, include_sidecar: bool = False) -> dict[str, Any]:
+    def capture_hash(
+        self,
+        include_dump: bool = False,
+        include_sidecar: bool = False,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if include_dump:
             params["includeDump"] = True
         if include_sidecar:
             params["includeSidecar"] = True
-        return self.call("hash.capture", params)
+        return self.call("hash.capture", params, timeout=timeout)
 
     def export_replay(self, path: str | None = None, end_tick: int = 0) -> dict[str, Any]:
         params: dict[str, Any] = {}

@@ -162,4 +162,42 @@ class GreenzoneBufferTest {
         assertEquals(16L * 1024L * 1024L, GreenzoneBuffer.defaultMaxMemoryBytes(true));
         assertEquals(128L * 1024L * 1024L, GreenzoneBuffer.defaultMaxMemoryBytes(false));
     }
+
+    @Test
+    void versionIncrementsMonotonicallyOnStateChangingMutationsOnly() {
+        GreenzoneBuffer gz = new GreenzoneBuffer(60, 10, 10 * 1024 * 1024);
+        assertEquals(0L, gz.getVersion());
+
+        // Clear on empty buffer does not bump version
+        gz.clear();
+        assertEquals(0L, gz.getVersion());
+
+        // Record bumps version each time (including same-tick replacement)
+        gz.record(makeState(60, 1024));
+        assertEquals(1L, gz.getVersion());
+        gz.record(makeState(120, 1024));
+        assertEquals(2L, gz.getVersion());
+        gz.record(makeState(180, 1024));
+        assertEquals(3L, gz.getVersion());
+        gz.record(makeState(120, 2048));
+        assertEquals(4L, gz.getVersion());
+
+        // No-op truncations leave version unchanged
+        assertEquals(0, gz.truncateAfter(180));
+        assertEquals(4L, gz.getVersion());
+        assertEquals(0, gz.truncateAtOrAfter(200));
+        assertEquals(4L, gz.getVersion());
+
+        // Removing entries increments version
+        assertEquals(1, gz.truncateAfter(120));
+        assertEquals(5L, gz.getVersion());
+        assertEquals(1, gz.truncateAtOrAfter(120));
+        assertEquals(6L, gz.getVersion());
+
+        // Clearing non-empty increments once; second clear on empty is a no-op
+        gz.clear();
+        assertEquals(7L, gz.getVersion());
+        gz.clear();
+        assertEquals(7L, gz.getVersion());
+    }
 }

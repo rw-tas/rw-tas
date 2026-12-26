@@ -22,10 +22,13 @@ final class PathSidecarBridge {
     }
 
     static void enforceSynchronousPathfinding(Object engine) {
+        if (!CoreHandles.isReady() || !SidecarHandles.isReady() || engine == null) {
+            return;
+        }
         try {
-            Object pathEngine = RwHandles.pathEngineField.get(engine);
-            if (pathEngine != null && RwHandles.pathAsyncEnabledField.getBoolean(pathEngine)) {
-                RwHandles.pathAsyncEnabledField.setBoolean(pathEngine, false);
+            Object pathEngine = CoreHandles.pathEngineField.get(engine);
+            if (pathEngine != null && SidecarHandles.pathAsyncEnabledField.getBoolean(pathEngine)) {
+                SidecarHandles.pathAsyncEnabledField.setBoolean(pathEngine, false);
                 TasLogger.info("PathEngine switched to synchronous solver mode (zero async thread races).");
             }
         } catch (Throwable t) {
@@ -34,26 +37,27 @@ final class PathSidecarBridge {
     }
 
     static void resetPathRequestIdCounter() {
-        if (!RwHandles.initialized || RwHandles.pathReqNextIdField == null) {
+        if (!SidecarHandles.isReady() || SidecarHandles.pathReqNextIdField == null) {
             return;
         }
         try {
-            RwHandles.pathReqNextIdField.setInt(null, 0);
+            SidecarHandles.pathReqNextIdField.setInt(null, 0);
         } catch (Throwable t) {
             TasLogger.error("Failed to reset PathRequest ID counter", t);
         }
     }
 
     static SavestateSidecar.PathStateSnapshot capturePathState(Object engine) throws Throwable {
-        Object pathEngine = RwHandles.pathEngineField.get(engine);
+        Object pathEngine = CoreHandles.pathEngineField.get(engine);
         if (pathEngine == null) {
             return SavestateSidecar.PathStateSnapshot.EMPTY;
         }
-        int nextReqId = RwHandles.pathReqNextIdField.getInt(null);
+        int nextReqId = SidecarHandles.pathReqNextIdField.getInt(null);
         List<SavestateSidecar.CostLayerSnapshot> layerList = captureCostLayers(pathEngine);
 
         Map<Object, Integer> reqToIdx = new IdentityHashMap<Object, Integer>();
-        List<SavestateSidecar.PathRequestSnapshot> reqSnapshots = new ArrayList<SavestateSidecar.PathRequestSnapshot>();
+        List<SavestateSidecar.PathRequestSnapshot> reqSnapshots =
+                new ArrayList<SavestateSidecar.PathRequestSnapshot>();
 
         int[] inFlightIndices = captureInFlightRequests(pathEngine, reqToIdx, reqSnapshots);
         List<SavestateSidecar.UnitPathBinding> bindings = captureUnitPathBindings(reqToIdx, reqSnapshots);
@@ -68,23 +72,23 @@ final class PathSidecarBridge {
 
     @SuppressWarnings("unchecked")
     static void restorePathState(Object engine, SavestateSidecar.PathStateSnapshot pathState) throws Throwable {
-        Object pathEngine = RwHandles.pathEngineField.get(engine);
+        Object pathEngine = CoreHandles.pathEngineField.get(engine);
         if (pathEngine == null || pathState == null) {
             return;
         }
         restoreCostLayers(pathEngine, pathState.costLayers);
 
-        Collection<Object> inFlight = (Collection<Object>) RwHandles.pathInFlightListField.get(pathEngine);
+        Collection<Object> inFlight = (Collection<Object>) SidecarHandles.pathInFlightListField.get(pathEngine);
         if (inFlight != null) {
             inFlight.clear();
         }
-        Collection<Object> pendingQueue = (Collection<Object>) RwHandles.pathPendingQueueField.get(pathEngine);
+        Collection<Object> pendingQueue = (Collection<Object>) SidecarHandles.pathPendingQueueField.get(pathEngine);
         if (pendingQueue != null) {
             pendingQueue.clear();
         }
 
         Object[] restoredReqs = reconstructPathRequests(pathEngine, pathState.requests);
-        RwHandles.pathReqNextIdField.setInt(null, pathState.nextRequestId);
+        SidecarHandles.pathReqNextIdField.setInt(null, pathState.nextRequestId);
 
         if (inFlight != null) {
             for (int idx : pathState.inFlightIndices) {
@@ -97,7 +101,7 @@ final class PathSidecarBridge {
     }
 
     private static List<SavestateSidecar.CostLayerSnapshot> captureCostLayers(Object pathEngine) throws Throwable {
-        Object layersArr = RwHandles.pathCostLayersField.get(pathEngine);
+        Object layersArr = SidecarHandles.pathCostLayersField.get(pathEngine);
         List<SavestateSidecar.CostLayerSnapshot> layerList = new ArrayList<SavestateSidecar.CostLayerSnapshot>();
         if (layersArr == null) {
             return layerList;
@@ -108,15 +112,15 @@ final class PathSidecarBridge {
             if (layer == null) {
                 continue;
             }
-            Object ao = RwHandles.pathLayerMovementTypeField.get(layer);
+            Object ao = SidecarHandles.pathLayerMovementTypeField.get(layer);
             int aoOrd = (ao instanceof Enum) ? ((Enum<?>) ao).ordinal() : -1;
             layerList.add(new SavestateSidecar.CostLayerSnapshot(
                     aoOrd,
-                    RwHandles.pathLayerLastRebuildTickField.getInt(layer),
-                    RwHandles.pathLayerSkipCountField.getInt(layer),
-                    RwHandles.pathLayerSkipPendingField.getBoolean(layer),
-                    RwHandles.pathLayerDirtyField.getBoolean(layer),
-                    RwHandles.pathLayerRebuildCountField.getInt(layer)));
+                    SidecarHandles.pathLayerLastRebuildTickField.getInt(layer),
+                    SidecarHandles.pathLayerSkipCountField.getInt(layer),
+                    SidecarHandles.pathLayerSkipPendingField.getBoolean(layer),
+                    SidecarHandles.pathLayerDirtyField.getBoolean(layer),
+                    SidecarHandles.pathLayerRebuildCountField.getInt(layer)));
         }
         return layerList;
     }
@@ -125,7 +129,7 @@ final class PathSidecarBridge {
             Object pathEngine,
             Map<Object, Integer> reqToIdx,
             List<SavestateSidecar.PathRequestSnapshot> reqSnapshots) throws Throwable {
-        List<?> inFlight = (List<?>) RwHandles.pathInFlightListField.get(pathEngine);
+        List<?> inFlight = (List<?>) SidecarHandles.pathInFlightListField.get(pathEngine);
         if (inFlight == null || inFlight.isEmpty()) {
             return new int[0];
         }
@@ -145,7 +149,7 @@ final class PathSidecarBridge {
             Map<Object, Integer> reqToIdx,
             List<SavestateSidecar.PathRequestSnapshot> reqSnapshots) throws Throwable {
         List<SavestateSidecar.UnitPathBinding> bindings = new ArrayList<SavestateSidecar.UnitPathBinding>();
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (!(allObj instanceof List)) {
             return bindings;
         }
@@ -153,11 +157,11 @@ final class PathSidecarBridge {
         int n = allList.size();
         for (int i = 0; i < n; i++) {
             Object obj = allList.get(i);
-            if (obj != null && RwHandles.orderableUnitClass.isInstance(obj)) {
-                Object activeReq = RwHandles.unitActivePathRequestField.get(obj);
+            if (obj != null && CommandHandles.orderableUnitClass.isInstance(obj)) {
+                Object activeReq = SidecarHandles.unitActivePathRequestField.get(obj);
                 if (activeReq != null) {
                     int idx = registerPathRequest(activeReq, reqToIdx, reqSnapshots);
-                    long unitId = RwHandles.gameObjectIdField.getLong(obj);
+                    long unitId = CommandHandles.gameObjectIdField.getLong(obj);
                     bindings.add(new SavestateSidecar.UnitPathBinding(unitId, idx));
                 }
             }
@@ -173,47 +177,47 @@ final class PathSidecarBridge {
         if (existing != null) {
             return existing.intValue();
         }
-        if (req.getClass() != RwHandles.pathRequestClass) {
+        if (req.getClass() != SidecarHandles.pathRequestClass) {
             TasLogger.warn("Unexpected PathRequest subclass encountered during savestate capture: "
                     + req.getClass().getName());
         }
         int idx = reqSnapshots.size();
         reqToIdx.put(req, Integer.valueOf(idx));
 
-        Object ao = RwHandles.pathReqMovementTypeField.get(req);
+        Object ao = SidecarHandles.pathReqMovementTypeField.get(req);
         int aoOrd = (ao instanceof Enum) ? ((Enum<?>) ao).ordinal() : -1;
 
         short[] coords = null;
-        Object solvedObj = RwHandles.pathReqSolvedNodesField.get(req);
+        Object solvedObj = SidecarHandles.pathReqSolvedNodesField.get(req);
         if (solvedObj instanceof List) {
             List<?> nodes = (List<?>) solvedObj;
             coords = new short[nodes.size() * 2];
             int p = 0;
             for (Object node : nodes) {
-                coords[p++] = RwHandles.pathNodeXField.getShort(node);
-                coords[p++] = RwHandles.pathNodeYField.getShort(node);
+                coords[p++] = SidecarHandles.pathNodeXField.getShort(node);
+                coords[p++] = SidecarHandles.pathNodeYField.getShort(node);
             }
         }
 
         reqSnapshots.add(new SavestateSidecar.PathRequestSnapshot(
-                RwHandles.pathReqIdField.getInt(req),
-                RwHandles.pathReqCreatedTickField.getInt(req),
-                RwHandles.pathReqStartXField.getShort(req),
-                RwHandles.pathReqStartYField.getShort(req),
-                (Float) RwHandles.pathReqStartDirField.get(req),
-                RwHandles.pathReqStartFlagField.getBoolean(req),
-                RwHandles.pathReqEndXField.getShort(req),
-                RwHandles.pathReqEndYField.getShort(req),
-                RwHandles.pathReqEndRadiusField.getShort(req),
+                SidecarHandles.pathReqIdField.getInt(req),
+                SidecarHandles.pathReqCreatedTickField.getInt(req),
+                SidecarHandles.pathReqStartXField.getShort(req),
+                SidecarHandles.pathReqStartYField.getShort(req),
+                (Float) SidecarHandles.pathReqStartDirField.get(req),
+                SidecarHandles.pathReqStartFlagField.getBoolean(req),
+                SidecarHandles.pathReqEndXField.getShort(req),
+                SidecarHandles.pathReqEndYField.getShort(req),
+                SidecarHandles.pathReqEndRadiusField.getShort(req),
                 aoOrd,
-                RwHandles.pathReqPFlagField.getBoolean(req),
-                RwHandles.pathReqQIntField.getInt(req),
-                RwHandles.pathReqLowPriorityField.getBoolean(req),
-                RwHandles.pathReqInitialDelayField.getFloat(req),
-                RwHandles.pathReqRemainingDelayField.getFloat(req),
-                RwHandles.pathReqReadyField.getBoolean(req),
-                RwHandles.pathReqStartedField.getBoolean(req),
-                RwHandles.pathReqCancelledField.getBoolean(req),
+                SidecarHandles.pathReqPFlagField.getBoolean(req),
+                SidecarHandles.pathReqQIntField.getInt(req),
+                SidecarHandles.pathReqLowPriorityField.getBoolean(req),
+                SidecarHandles.pathReqInitialDelayField.getFloat(req),
+                SidecarHandles.pathReqRemainingDelayField.getFloat(req),
+                SidecarHandles.pathReqReadyField.getBoolean(req),
+                SidecarHandles.pathReqStartedField.getBoolean(req),
+                SidecarHandles.pathReqCancelledField.getBoolean(req),
                 coords));
         return idx;
     }
@@ -221,11 +225,12 @@ final class PathSidecarBridge {
     private static void restoreCostLayers(
             Object pathEngine,
             SavestateSidecar.CostLayerSnapshot[] costLayers) throws Throwable {
-        Object layersArr = RwHandles.pathCostLayersField.get(pathEngine);
+        Object layersArr = SidecarHandles.pathCostLayersField.get(pathEngine);
         if (layersArr == null || costLayers.length == 0) {
             return;
         }
-        Map<Integer, SavestateSidecar.CostLayerSnapshot> byOrd = new HashMap<Integer, SavestateSidecar.CostLayerSnapshot>();
+        Map<Integer, SavestateSidecar.CostLayerSnapshot> byOrd =
+                new HashMap<Integer, SavestateSidecar.CostLayerSnapshot>();
         for (SavestateSidecar.CostLayerSnapshot snap : costLayers) {
             byOrd.put(Integer.valueOf(snap.movementTypeOrdinal), snap);
         }
@@ -235,15 +240,15 @@ final class PathSidecarBridge {
             if (layer == null) {
                 continue;
             }
-            Object ao = RwHandles.pathLayerMovementTypeField.get(layer);
+            Object ao = SidecarHandles.pathLayerMovementTypeField.get(layer);
             int aoOrd = (ao instanceof Enum) ? ((Enum<?>) ao).ordinal() : -1;
             SavestateSidecar.CostLayerSnapshot snap = byOrd.get(Integer.valueOf(aoOrd));
             if (snap != null) {
-                RwHandles.pathLayerLastRebuildTickField.setInt(layer, snap.lastRebuildTick);
-                RwHandles.pathLayerSkipCountField.setInt(layer, snap.skipCount);
-                RwHandles.pathLayerSkipPendingField.setBoolean(layer, snap.skipPending);
-                RwHandles.pathLayerDirtyField.setBoolean(layer, snap.dirty);
-                RwHandles.pathLayerRebuildCountField.setInt(layer, snap.rebuildCount);
+                SidecarHandles.pathLayerLastRebuildTickField.setInt(layer, snap.lastRebuildTick);
+                SidecarHandles.pathLayerSkipCountField.setInt(layer, snap.skipCount);
+                SidecarHandles.pathLayerSkipPendingField.setBoolean(layer, snap.skipPending);
+                SidecarHandles.pathLayerDirtyField.setBoolean(layer, snap.dirty);
+                SidecarHandles.pathLayerRebuildCountField.setInt(layer, snap.rebuildCount);
             }
         }
     }
@@ -254,40 +259,40 @@ final class PathSidecarBridge {
         Object[] restoredReqs = new Object[requests.length];
         for (int i = 0; i < requests.length; i++) {
             SavestateSidecar.PathRequestSnapshot snap = requests[i];
-            Object req = RwHandles.pathRequestCtor.newInstance(pathEngine, Boolean.FALSE);
-            RwHandles.pathReqIdField.setInt(req, snap.id);
-            RwHandles.pathReqCreatedTickField.setInt(req, snap.createdTick);
-            RwHandles.pathReqStartXField.setShort(req, snap.startX);
-            RwHandles.pathReqStartYField.setShort(req, snap.startY);
-            RwHandles.pathReqStartDirField.set(req, snap.startDir);
-            RwHandles.pathReqStartFlagField.setBoolean(req, snap.startFlag);
-            RwHandles.pathReqEndXField.setShort(req, snap.endX);
-            RwHandles.pathReqEndYField.setShort(req, snap.endY);
-            RwHandles.pathReqEndRadiusField.setShort(req, snap.endRadius);
-            Object aoVal = (RwHandles.movementTypeConstants != null
+            Object req = SidecarHandles.pathRequestCtor.newInstance(pathEngine, Boolean.FALSE);
+            SidecarHandles.pathReqIdField.setInt(req, snap.id);
+            SidecarHandles.pathReqCreatedTickField.setInt(req, snap.createdTick);
+            SidecarHandles.pathReqStartXField.setShort(req, snap.startX);
+            SidecarHandles.pathReqStartYField.setShort(req, snap.startY);
+            SidecarHandles.pathReqStartDirField.set(req, snap.startDir);
+            SidecarHandles.pathReqStartFlagField.setBoolean(req, snap.startFlag);
+            SidecarHandles.pathReqEndXField.setShort(req, snap.endX);
+            SidecarHandles.pathReqEndYField.setShort(req, snap.endY);
+            SidecarHandles.pathReqEndRadiusField.setShort(req, snap.endRadius);
+            Object aoVal = (SidecarHandles.movementTypeConstants != null
                     && snap.movementTypeOrdinal >= 0
-                    && snap.movementTypeOrdinal < RwHandles.movementTypeConstants.length)
-                    ? RwHandles.movementTypeConstants[snap.movementTypeOrdinal]
+                    && snap.movementTypeOrdinal < SidecarHandles.movementTypeConstants.length)
+                    ? SidecarHandles.movementTypeConstants[snap.movementTypeOrdinal]
                     : null;
-            RwHandles.pathReqMovementTypeField.set(req, aoVal);
-            RwHandles.pathReqPFlagField.setBoolean(req, snap.pFlag);
-            RwHandles.pathReqQIntField.setInt(req, snap.qInt);
-            RwHandles.pathReqLowPriorityField.setBoolean(req, snap.lowPriority);
-            RwHandles.pathReqInitialDelayField.setFloat(req, snap.initialDelay);
-            RwHandles.pathReqRemainingDelayField.setFloat(req, snap.remainingDelay);
-            RwHandles.pathReqReadyField.setBoolean(req, snap.ready);
-            RwHandles.pathReqStartedField.setBoolean(req, snap.started);
-            RwHandles.pathReqCancelledField.setBoolean(req, snap.cancelled);
+            SidecarHandles.pathReqMovementTypeField.set(req, aoVal);
+            SidecarHandles.pathReqPFlagField.setBoolean(req, snap.pFlag);
+            SidecarHandles.pathReqQIntField.setInt(req, snap.qInt);
+            SidecarHandles.pathReqLowPriorityField.setBoolean(req, snap.lowPriority);
+            SidecarHandles.pathReqInitialDelayField.setFloat(req, snap.initialDelay);
+            SidecarHandles.pathReqRemainingDelayField.setFloat(req, snap.remainingDelay);
+            SidecarHandles.pathReqReadyField.setBoolean(req, snap.ready);
+            SidecarHandles.pathReqStartedField.setBoolean(req, snap.started);
+            SidecarHandles.pathReqCancelledField.setBoolean(req, snap.cancelled);
             if (snap.solvedPathCoords != null) {
                 List<Object> nodes = new LinkedList<Object>();
                 for (int p = 0; p + 1 < snap.solvedPathCoords.length; p += 2) {
-                    nodes.add(RwHandles.pathNodeCtor.newInstance(
+                    nodes.add(SidecarHandles.pathNodeCtor.newInstance(
                             Short.valueOf(snap.solvedPathCoords[p]),
                             Short.valueOf(snap.solvedPathCoords[p + 1])));
                 }
-                RwHandles.pathReqSolvedNodesField.set(req, nodes);
+                SidecarHandles.pathReqSolvedNodesField.set(req, nodes);
             } else {
-                RwHandles.pathReqSolvedNodesField.set(req, null);
+                SidecarHandles.pathReqSolvedNodesField.set(req, null);
             }
             restoredReqs[i] = req;
         }
@@ -306,7 +311,7 @@ final class PathSidecarBridge {
                 }
             }
         }
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (!(allObj instanceof List)) {
             return;
         }
@@ -314,11 +319,11 @@ final class PathSidecarBridge {
         int n = allList.size();
         for (int i = 0; i < n; i++) {
             Object obj = allList.get(i);
-            if (obj != null && RwHandles.orderableUnitClass.isInstance(obj)) {
+            if (obj != null && CommandHandles.orderableUnitClass.isInstance(obj)) {
                 Object req = unitToReq != null
-                        ? unitToReq.get(Long.valueOf(RwHandles.gameObjectIdField.getLong(obj)))
+                        ? unitToReq.get(Long.valueOf(CommandHandles.gameObjectIdField.getLong(obj)))
                         : null;
-                RwHandles.unitActivePathRequestField.set(obj, req);
+                SidecarHandles.unitActivePathRequestField.set(obj, req);
             }
         }
     }

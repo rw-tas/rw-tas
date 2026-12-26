@@ -3,6 +3,8 @@ package rwtas.mappings;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +18,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -128,6 +132,54 @@ class MappingIsolationTest {
 
         assertTrue(violations.isEmpty(),
                 "Personal user path leak(s) found:\n" + String.join("\n", violations));
+    }
+
+    @Test
+    void neverBindsMultiplayerCommandQueueOrNetworkPacketSendSurface() throws Exception {
+        Set<String> allowedNetMethods = new HashSet<>(Arrays.asList(
+                "METHOD_NET_STEP_RATE",
+                "METHOD_NET_SET_STEP_RATE"
+        ));
+        for (Field f : Rw115Mappings.class.getDeclaredFields()) {
+            if (!Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) {
+                continue;
+            }
+            String name = f.getName();
+            String val = (String) f.get(null);
+            if (name.startsWith("FIELD_CMD_PENDING") || name.startsWith("FIELD_CMD_CTRL_")) {
+                assertNotEquals("d", val, "Rw115Mappings must NEVER bind CommandController.d (MP outgoing queue)");
+                assertNotEquals("c", val, "Rw115Mappings must NEVER bind CommandController.c (MP incoming queue)");
+                assertEquals("b", val, "Only singleplayer CommandController.b pending queue may be bound");
+            }
+            if (name.startsWith("METHOD_CMD_")) {
+                assertNotEquals("e", val, "Rw115Mappings must NEVER bind CommandController.e (MP command dispatch)");
+            }
+            if (name.startsWith("METHOD_NET_")) {
+                assertTrue(
+                        allowedNetMethods.contains(name),
+                        "Unexpected NetworkEngine method mapping '" + name + "' -> '" + val
+                                + "' (RW-TAS must NEVER bind network packet/command send methods)");
+            }
+        }
+
+        // Verify bridge handle registries never reference forbidden MP queue or packet-send symbols
+        Path bridgeDir = resolveSourceRoot("src", "main", "java").resolve("rwtas").resolve("bridge");
+        try (Stream<Path> walk = Files.list(bridgeDir)) {
+            List<Path> handleFiles = new ArrayList<>();
+            walk.filter(p -> {
+                Path fn = p.getFileName();
+                return fn != null && fn.toString().endsWith("Handles.java");
+            }).forEach(handleFiles::add);
+            assertTrue(handleFiles.size() >= 7,
+                    "Expected RwHandles coordinator + 6 subsystem *Handles registries, got " + handleFiles.size());
+            for (Path file : handleFiles) {
+                String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                assertTrue(!text.contains("METHOD_NET_SEND"),
+                        file.getFileName() + " must never reference a network send method");
+                assertTrue(!text.contains("FIELD_CMD_PENDING_MP"),
+                        file.getFileName() + " must never reference multiplayer pending command queue");
+            }
+        }
     }
 
     private static boolean isAllowedUnobfuscatedReflectionTarget(String api, String literal) {

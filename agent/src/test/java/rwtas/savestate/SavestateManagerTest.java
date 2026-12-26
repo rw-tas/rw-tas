@@ -521,4 +521,37 @@ class SavestateManagerTest {
         assertNotNull(map.get("teams"));
         assertEquals(sc.toSummaryString(), map.get("summary"));
     }
+
+    @Test
+    void trialModeSkipsAutoGreenzoneCaptureWhileStillPruningFutureBranch() {
+        FakeEngine eng = new FakeEngine();
+        TasRng rng = new TasRng(5L);
+        GreenzoneBuffer gz = new GreenzoneBuffer(60, 50, 16 * 1024 * 1024);
+        SavestateManager mgr = new SavestateManager(gz, fakeAccessor(null, null));
+
+        // During trial mode, auto-capture at ticks 60 and 120 must be skipped
+        for (int t = 1; t <= 120; t++) {
+            eng.tick = t;
+            mgr.onAfterSimTick(eng, rng, false, true);
+        }
+        assertEquals(0, gz.size());
+        assertEquals(0L, mgr.getSaveCount());
+
+        // Record normal snapshots at 60 and 120, then step forward from 60 in trial mode
+        eng.tick = 60;
+        mgr.onAfterSimTick(eng, rng, false, false);
+        eng.tick = 120;
+        mgr.onAfterSimTick(eng, rng, false, false);
+        assertEquals(2, gz.size());
+
+        // With preserveFutureGreenzone=true and trialMode=true, future snapshot stays intact
+        eng.tick = 61;
+        mgr.onAfterSimTick(eng, rng, true, true);
+        assertEquals(2, gz.size());
+
+        // With preserveFutureGreenzone=false and trialMode=true, future snapshot (>61) is pruned
+        mgr.onAfterSimTick(eng, rng, false, true);
+        assertEquals(1, gz.size());
+        assertEquals(60, gz.getNewestTick());
+    }
 }

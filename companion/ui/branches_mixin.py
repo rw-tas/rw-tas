@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import copy
 import queue
-import threading
 import tkinter as tk
+from collections.abc import Callable
+from concurrent.futures import Future
 from tkinter import messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Any
 
 from ..branches import BranchInfo, BranchManager
+from ..logging_setup import get_companion_logger
 from ..rwtas_client import RwTasClient
 from ..rwtas_format import RwtasMovie, checkpoints_dict_to_list, checkpoints_list_to_dict
 from .dialogs import BranchDiffDialog
+
+_LOG = get_companion_logger("branches")
 
 
 class BranchesMixin:
@@ -36,6 +40,9 @@ class BranchesMixin:
     branch_tree: ttk.Treeview
 
     if TYPE_CHECKING:
+
+        def _submit_rpc(self, fn: Callable[[], Any], *, label: str = "rpc") -> Future[Any] | None:
+            return None
 
         def _push_undo(self, label: str, before_commands: list[dict[str, Any]] | None = None) -> None:
             return None
@@ -194,9 +201,10 @@ class BranchesMixin:
                     )
                     self._ui_queue.put(("branch_saved", info))
                 except Exception as exc:
+                    _LOG.warning("branch.save failed: %s", exc, exc_info=True)
                     self._ui_queue.put(("rpc_err", ("branch.save", str(exc))))
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._submit_rpc(worker, label="branch.save")
         elif self.offline_movie is not None:
             offline_copy = RwtasMovie(
                 header=copy.deepcopy(self.offline_movie.header),
@@ -236,9 +244,10 @@ class BranchesMixin:
                         ("rpc_ok", ("branch.load", {"name": br.name, "tick": br.tick if seek_to_saved else 0}))
                     )
                 except Exception as exc:
+                    _LOG.warning("branch.load failed: %s", exc, exc_info=True)
                     self._ui_queue.put(("rpc_err", ("branch.load", str(exc))))
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._submit_rpc(worker, label="branch.load")
         else:
             self.offline_movie = self.branch_manager.load_branch_movie(br)
             self.movie_header = self.offline_movie.header

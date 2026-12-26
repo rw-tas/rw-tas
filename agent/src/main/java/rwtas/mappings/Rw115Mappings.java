@@ -30,6 +30,8 @@ public final class Rw115Mappings {
     public static final String DESC_ENGINE_VERSION_STR = "()Ljava/lang/String;";
     public static final String METHOD_ENGINE_GAME_CODE = "c";
     public static final String DESC_ENGINE_GAME_CODE = "(Z)I";
+    public static final String METHOD_ENGINE_IS_MP_MATCH = "M";
+    public static final String DESC_ENGINE_IS_MP_MATCH = "()Z";
 
     public static final String METHOD_LOGIC_FRAME_UPDATE = "b";
     public static final String DESC_LOGIC_FRAME_UPDATE = "(FI)V";
@@ -51,7 +53,9 @@ public final class Rw115Mappings {
     public static final String FIELD_ENGINE_VICTORY = "dq";
     public static final String FIELD_ENGINE_DEFEAT = "dt";
     public static final String FIELD_ENGINE_IS_DEMO = "ar";
+    public static final String FIELD_ENGINE_STEAM_INVITE_LOBBY = "aK";
     public static final String FIELD_ENGINE_MAP_PATH = "dl";
+    public static final String FIELD_ENGINE_REMOTE_MAP_STREAM = "dm";
     public static final String FIELD_ENGINE_CAMERA_SNAP_X = "cw";
     public static final String FIELD_ENGINE_CAMERA_SNAP_Y = "cx";
     public static final String FIELD_ENGINE_CAMERA_X = "cy";
@@ -107,8 +111,30 @@ public final class Rw115Mappings {
     public static final String FIELD_NET_IS_SERVER = "C";
     public static final String FIELD_NET_IS_DEDICATED = "D";
     public static final String FIELD_NET_USE_SP_RULES = "F";
+    public static final String FIELD_NET_IS_REMOTE_RELAY_FLAG = "G";
+    public static final String FIELD_NET_IS_PROXY_CONTROLLER = "H";
+    public static final String FIELD_NET_HAS_SERVER_INFO = "av";
+    public static final String FIELD_NET_CLIENT_HANDSHAKE_SENT = "bz";
+    public static final String FIELD_NET_SERVER_ENDED_GAME = "be";
+    public static final String FIELD_NET_LOCAL_TEAM = "z";
+    public static final String FIELD_NET_SPECTATOR_TEAM = "bj";
+    public static final String FIELD_NET_ADMIN_TEAM = "bk";
+    public static final String FIELD_NET_TCP_SERVER_RUNNER = "aE";
+    public static final String FIELD_NET_UDP_SERVER_RUNNER = "aG";
+    public static final String FIELD_NET_LAN_DISCOVERY_RUNNER = "aK";
     public static final String FIELD_NET_CONNECTIONS = "aM";
+    public static final String FIELD_NET_PENDING_PACKETS = "aN";
+    public static final String FIELD_NET_ASYNC_JOIN_CONNECTOR = "bF";
+    public static final String FIELD_NET_REMOTE_MAP_STREAM = "aB";
     public static final String FIELD_NET_GAME_SETUP = "ay";
+
+    // SteamEngine (read-only lobby/P2P presence audit for multiplayer lock)
+    public static final String CLASS_STEAM_ENGINE_BASE = "com/corrodinggames/rts/gameFramework/o/a";
+    public static final String FIELD_STEAM_ENGINE_INSTANCE = "a";
+    public static final String CLASS_STEAM_ENGINE_JAVA = "com/corrodinggames/rts/java/c/b";
+    public static final String FIELD_STEAM_ACTIVE_LOBBY = "n";
+    public static final String FIELD_STEAM_JOINING_LOBBY = "p";
+    public static final String FIELD_STEAM_ACTIVE_SOCKETS = "l";
     public static final String CLASS_GAME_SETUP = "com/corrodinggames/rts/gameFramework/j/ah";
     public static final String METHOD_SETUP_READ_STREAM = "a";
     public static final String FIELD_SETUP_FOG_MODE = "d";
@@ -478,6 +504,7 @@ public final class Rw115Mappings {
     public static final String CLASS_FACTORY_BUILDING = "com/corrodinggames/rts/game/units/d/i";
     public static final String FIELD_FACTORY_BUILDING_MANAGER = "z";
 
+    public static final String PACKAGE_CUSTOM_UNITS_PREFIX = "com/corrodinggames/rts/game/units/custom/";
     public static final String CLASS_CUSTOM_UNIT = "com/corrodinggames/rts/game/units/custom/j";
     public static final String FIELD_CUSTOM_UNIT_FACTORY_MANAGER = "dL";
 

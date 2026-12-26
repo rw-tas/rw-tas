@@ -3,7 +3,7 @@ param(
     [switch]$InitGit,
     [string]$AuthorName = "RW-TAS Contributors",
     [string]$AuthorEmail = "rw-tas-contributors@users.noreply.github.com",
-    [string]$CommitMessage = "RW-TAS v1.3.1"
+    [string]$CommitMessage = "RW-TAS v1.3.2"
 )
 
 $ErrorActionPreference = "Stop"

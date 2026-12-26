@@ -22,9 +22,12 @@ public final class HookHealth {
     private final Map<String, Integer> observedCounts = new LinkedHashMap<String, Integer>();
     private final Map<String, Integer> expectedCounts = new LinkedHashMap<String, Integer>();
     private final List<String> transformErrors = new ArrayList<String>();
+    private final Map<String, String> degradedHandles = new LinkedHashMap<String, String>();
+    private final Map<String, String> subsystemErrors = new LinkedHashMap<String, String>();
 
     private int aiClassesTransformed;
     private int aiRngSitesTotal;
+    private int customUnitClassesTransformed;
 
     private boolean bridgeInitAttempted;
     private boolean bridgeInitSucceeded;
@@ -49,8 +52,11 @@ public final class HookHealth {
             observedCounts.clear();
             expectedCounts.clear();
             transformErrors.clear();
+            degradedHandles.clear();
+            subsystemErrors.clear();
             aiClassesTransformed = 0;
             aiRngSitesTotal = 0;
+            customUnitClassesTransformed = 0;
             bridgeInitAttempted = false;
             bridgeInitSucceeded = false;
             bridgeInitError = "";
@@ -75,6 +81,42 @@ public final class HookHealth {
         synchronized (lock) {
             aiClassesTransformed++;
             aiRngSitesTotal += Math.max(0, rngSites);
+        }
+    }
+
+    public void recordCustomUnitClass() {
+        synchronized (lock) {
+            customUnitClassesTransformed++;
+        }
+    }
+
+    public int getCustomUnitClassesTransformed() {
+        synchronized (lock) {
+            return customUnitClassesTransformed;
+        }
+    }
+
+    public void recordDegradedHandle(String handleKey, String reason) {
+        if (handleKey == null || handleKey.isEmpty()) {
+            return;
+        }
+        synchronized (lock) {
+            if (degradedHandles.size() < 64) {
+                degradedHandles.put(handleKey, reason != null ? reason : "unavailable");
+            }
+        }
+    }
+
+    public void recordSubsystemHealth(String subsystemName, boolean healthy, String errorMessage) {
+        if (subsystemName == null || subsystemName.isEmpty()) {
+            return;
+        }
+        synchronized (lock) {
+            if (healthy) {
+                subsystemErrors.remove(subsystemName);
+            } else {
+                subsystemErrors.put(subsystemName, errorMessage != null ? errorMessage : "initialization failed");
+            }
         }
     }
 
@@ -125,6 +167,12 @@ public final class HookHealth {
                 warnings.add("EngineBridge reflection binding failed for RW "
                         + Rw115Mappings.EXPECTED_RW_VERSION_PREFIX
                         + (bridgeInitError.isEmpty() ? "" : (": " + bridgeInitError)));
+            }
+            for (Map.Entry<String, String> entry : subsystemErrors.entrySet()) {
+                warnings.add("Bridge subsystem '" + entry.getKey() + "' degraded: " + entry.getValue());
+            }
+            for (Map.Entry<String, String> entry : degradedHandles.entrySet()) {
+                warnings.add("Optional bridge handle '" + entry.getKey() + "' degraded: " + entry.getValue());
             }
             if (versionChecked) {
                 if (!isExpectedVersionString(detectedVersion)) {
@@ -220,7 +268,20 @@ public final class HookHealth {
             }
             counts.put("aiClassesTransformed", Integer.valueOf(aiClassesTransformed));
             counts.put("aiRngSitesTotal", Integer.valueOf(aiRngSitesTotal));
+            counts.put("customUnitClassesTransformed", Integer.valueOf(customUnitClassesTransformed));
             out.put("hookCounts", counts);
+
+            Map<String, Object> degraded = new LinkedHashMap<String, Object>();
+            for (Map.Entry<String, String> entry : degradedHandles.entrySet()) {
+                degraded.put(entry.getKey(), entry.getValue());
+            }
+            out.put("degradedHandles", degraded);
+
+            Map<String, Object> subErrs = new LinkedHashMap<String, Object>();
+            for (Map.Entry<String, String> entry : subsystemErrors.entrySet()) {
+                subErrs.put(entry.getKey(), entry.getValue());
+            }
+            out.put("degradedSubsystems", subErrs);
 
             List<Object> warnList = new ArrayList<Object>(warnings.size());
             warnList.addAll(warnings);

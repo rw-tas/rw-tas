@@ -425,4 +425,33 @@ class MovieLinterTest {
         assertEquals(1, iss250.size());
         assertNotEquals(214L, iss250.get(0).proposedUnitId);
     }
+
+    @Test
+    void lintIssueCheckpointAndIdleReportSerializationPreserveSchema() {
+        MovieLinter.LintIssue issue = new MovieLinter.LintIssue(
+                120, 1, "error", "SHIFTED_ACTOR", "unitIds[0]", 999L,
+                "tank#1", "tank", "builder", 86L, "tank#1", "symbolic_tag", "shifted");
+        java.util.Map<String, Object> issueMap = issue.toMap();
+        assertEquals(Integer.valueOf(120), issueMap.get("tick"));
+        assertEquals("SHIFTED_ACTOR", issueMap.get("category"));
+        assertEquals(Long.valueOf(86L), issueMap.get("proposedUnitId"));
+        assertEquals("symbolic_tag", issueMap.get("matchReason"));
+
+        MovieLinter.CheckpointCheck matched = new MovieLinter.CheckpointCheck(600, "abc", "abc", true);
+        assertEquals("matched", matched.toMap().get("status"));
+        MovieLinter.CheckpointCheck captured = new MovieLinter.CheckpointCheck(1200, null, "def", true);
+        assertEquals("captured", captured.toMap().get("status"));
+        MovieLinter.CheckpointCheck mismatch = new MovieLinter.CheckpointCheck(1800, "aaa", "bbb", false);
+        assertEquals("mismatch", mismatch.toMap().get("status"));
+
+        MovieLinter linter = new MovieLinter();
+        java.util.Map<String, Object> summary = linter.buildStatusSummary();
+        assertEquals(Boolean.FALSE, summary.get("active"));
+        assertEquals(Boolean.FALSE, summary.get("hasReport"));
+
+        java.util.Map<String, Object> report = linter.buildReportMap(true);
+        assertEquals(Boolean.FALSE, report.get("active"));
+        assertEquals(Boolean.FALSE, report.get("completed"));
+        assertEquals(Integer.valueOf(0), report.get("issueCount"));
+    }
 }

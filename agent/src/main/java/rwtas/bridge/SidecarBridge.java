@@ -16,38 +16,45 @@ import java.util.Set;
  * Package-internal bridge for in-RAM {@code GameSaver} serialization/deserialization and
  * full {@link SavestateSidecar} capture/restoration (engine, mission, units, spatial hash,
  * fog refresh timer, projectiles, and trees).
+ *
+ * <p>Every entry point requires a non-null {@link SingleplayerSessionGuard} issued by
+ * {@link EngineBridge#verifySingleplayerSession(Object)} and fails closed immediately if missing.</p>
  */
 final class SidecarBridge {
 
     private SidecarBridge() {
     }
 
-    static byte[] captureInMemorySaveBytes(Object engine, boolean canonicalizeCamera) {
+    static byte[] captureInMemorySaveBytes(
+            SingleplayerSessionGuard guard, Object engine, boolean canonicalizeCamera) {
+        if (guard == null || !guard.isForEngine(engine) || !SidecarHandles.isReady() || !CoreHandles.isReady()) {
+            return new byte[0];
+        }
         try {
-            Object saver = RwHandles.gameSaverField.get(engine);
+            Object saver = CoreHandles.gameSaverField.get(engine);
             if (saver == null) {
                 return new byte[0];
             }
-            Object outStream = RwHandles.outStreamCtor.newInstance();
+            Object outStream = SidecarHandles.outStreamCtor.newInstance();
             if (!canonicalizeCamera) {
-                RwHandles.saverWriteStreamMethod.invoke(saver, outStream);
-                return (byte[]) RwHandles.outStreamToBytesMethod.invoke(outStream);
+                SidecarHandles.saverWriteStreamMethod.invoke(saver, outStream);
+                return (byte[]) SidecarHandles.outStreamToBytesMethod.invoke(outStream);
             }
-            float savedCamX = RwHandles.cameraXField.getFloat(engine);
-            float savedCamY = RwHandles.cameraYField.getFloat(engine);
-            float savedZoom = RwHandles.cameraZoomField.getFloat(engine);
-            float halfW = RwHandles.cameraHalfWField.getFloat(engine);
-            float halfH = RwHandles.cameraHalfHField.getFloat(engine);
+            float savedCamX = CoreHandles.cameraXField.getFloat(engine);
+            float savedCamY = CoreHandles.cameraYField.getFloat(engine);
+            float savedZoom = CoreHandles.cameraZoomField.getFloat(engine);
+            float halfW = CoreHandles.cameraHalfWField.getFloat(engine);
+            float halfH = CoreHandles.cameraHalfHField.getFloat(engine);
             try {
-                RwHandles.cameraXField.setFloat(engine, -halfW);
-                RwHandles.cameraYField.setFloat(engine, -halfH);
-                RwHandles.cameraZoomField.setFloat(engine, 1.0f);
-                RwHandles.saverWriteStreamMethod.invoke(saver, outStream);
-                return (byte[]) RwHandles.outStreamToBytesMethod.invoke(outStream);
+                CoreHandles.cameraXField.setFloat(engine, -halfW);
+                CoreHandles.cameraYField.setFloat(engine, -halfH);
+                CoreHandles.cameraZoomField.setFloat(engine, 1.0f);
+                SidecarHandles.saverWriteStreamMethod.invoke(saver, outStream);
+                return (byte[]) SidecarHandles.outStreamToBytesMethod.invoke(outStream);
             } finally {
-                RwHandles.cameraXField.setFloat(engine, savedCamX);
-                RwHandles.cameraYField.setFloat(engine, savedCamY);
-                RwHandles.cameraZoomField.setFloat(engine, savedZoom);
+                CoreHandles.cameraXField.setFloat(engine, savedCamX);
+                CoreHandles.cameraYField.setFloat(engine, savedCamY);
+                CoreHandles.cameraZoomField.setFloat(engine, savedZoom);
             }
         } catch (Throwable t) {
             TasLogger.error("Failed to capture in-memory GameSaver snapshot", t);
@@ -55,17 +62,23 @@ final class SidecarBridge {
         }
     }
 
-    static boolean loadInMemorySaveBytes(Object engine, byte[] saveBytes) {
-        if (engine == null || saveBytes == null || saveBytes.length == 0) {
+    static boolean loadInMemorySaveBytes(SingleplayerSessionGuard guard, Object engine, byte[] saveBytes) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || saveBytes == null
+                || saveBytes.length == 0
+                || !SidecarHandles.isReady()
+                || !CoreHandles.isReady()) {
             return false;
         }
         try {
-            Object saver = RwHandles.gameSaverField.get(engine);
+            Object saver = CoreHandles.gameSaverField.get(engine);
             if (saver == null) {
                 return false;
             }
-            Object inStream = RwHandles.inStreamBytesCtor.newInstance((Object) saveBytes);
-            Object ok = RwHandles.saverReadStreamMethod.invoke(saver, inStream, Boolean.FALSE, Boolean.TRUE, Boolean.TRUE);
+            Object inStream = SidecarHandles.inStreamBytesCtor.newInstance((Object) saveBytes);
+            Object ok = SidecarHandles.saverReadStreamMethod.invoke(
+                    saver, inStream, Boolean.FALSE, Boolean.TRUE, Boolean.TRUE);
             return Boolean.TRUE.equals(ok);
         } catch (Throwable t) {
             TasLogger.error("Failed to restore in-memory GameSaver snapshot", t);
@@ -73,15 +86,18 @@ final class SidecarBridge {
         }
     }
 
-    static String capturePlainTextSave(Object engine) {
+    static String capturePlainTextSave(SingleplayerSessionGuard guard, Object engine) {
+        if (guard == null || !guard.isForEngine(engine) || !SidecarHandles.isReady() || !CoreHandles.isReady()) {
+            return "";
+        }
         try {
-            Object saver = RwHandles.gameSaverField.get(engine);
+            Object saver = CoreHandles.gameSaverField.get(engine);
             if (saver == null) {
                 return "";
             }
-            Object debugOut = RwHandles.debugOutStreamCtor.newInstance();
-            RwHandles.saverWriteStreamMethod.invoke(saver, debugOut);
-            Object result = RwHandles.outStreamToStringMethod.invoke(debugOut);
+            Object debugOut = SidecarHandles.debugOutStreamCtor.newInstance();
+            SidecarHandles.saverWriteStreamMethod.invoke(saver, debugOut);
+            Object result = SidecarHandles.outStreamToStringMethod.invoke(debugOut);
             return result != null ? result.toString() : "";
         } catch (Throwable t) {
             TasLogger.error("Failed to capture plain-text GameSaver dump", t);
@@ -89,33 +105,40 @@ final class SidecarBridge {
         }
     }
 
-    static SavestateSidecar captureSidecar(Object engine, TasRng rng) {
+    static SavestateSidecar captureSidecar(SingleplayerSessionGuard guard, Object engine, TasRng rng) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !SidecarHandles.isReady()
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
+            return null;
+        }
         try {
-            int tick = RwHandles.tickField.getInt(engine);
-            int igtMs = RwHandles.igtMsField.getInt(engine);
-            int globalSeed = RwHandles.globalSeedField.getInt(engine);
+            int tick = EngineBridge.getTick(engine);
+            int igtMs = CoreHandles.igtMsField.getInt(engine);
+            int globalSeed = CoreHandles.globalSeedField.getInt(engine);
             long rngState = rng != null ? rng.getState() : 0L;
             long rngCalls = rng != null ? rng.getCallCount() : 0L;
-            int corpseCounter = RwHandles.corpseCounterField.getInt(engine);
-            float stepAccum = RwHandles.stepAccumField.getFloat(engine);
-            float tickScale = RwHandles.tickScaleField.getFloat(engine);
-            float lastTickDelta = RwHandles.lastTickDeltaField.getFloat(engine);
+            int corpseCounter = CoreHandles.corpseCounterField.getInt(engine);
+            float stepAccum = CoreHandles.stepAccumField.getFloat(engine);
+            float tickScale = CoreHandles.tickScaleField.getFloat(engine);
+            float lastTickDelta = CoreHandles.lastTickDeltaField.getFloat(engine);
             float stepRate = EngineBridge.getLockstepDt(engine);
-            boolean victory = RwHandles.victoryField.getBoolean(engine);
-            boolean defeat = RwHandles.defeatField.getBoolean(engine);
-            boolean modalOpen = RwHandles.isModalOpenField.getBoolean(engine);
+            boolean victory = CoreHandles.victoryField.getBoolean(engine);
+            boolean defeat = CoreHandles.defeatField.getBoolean(engine);
+            boolean modalOpen = CoreHandles.isModalOpenField.getBoolean(engine);
 
-            Object mission = RwHandles.missionEngineField.get(engine);
+            Object mission = CoreHandles.missionEngineField.get(engine);
             boolean hasMission = (mission != null);
             int missionTrigger = 0;
             int missionVictory = 0;
             boolean missionBriefing = false;
             float missionCamCooldown = 0.0f;
             if (hasMission) {
-                missionTrigger = RwHandles.missionTriggerTimeField.getInt(mission);
-                missionVictory = RwHandles.missionVictoryTimeField.getInt(mission);
-                missionBriefing = RwHandles.missionBriefingPendingField.getBoolean(mission);
-                missionCamCooldown = RwHandles.missionCameraPanCooldownField.getFloat(mission);
+                missionTrigger = SidecarHandles.missionTriggerTimeField.getInt(mission);
+                missionVictory = SidecarHandles.missionVictoryTimeField.getInt(mission);
+                missionBriefing = CoreHandles.missionBriefingPendingField.getBoolean(mission);
+                missionCamCooldown = SidecarHandles.missionCameraPanCooldownField.getFloat(mission);
             }
 
             SavestateSidecar.TeamSnapshot[] teams = TeamAiSidecarBridge.captureTeamSnapshots();
@@ -123,7 +146,7 @@ final class SidecarBridge {
             SavestateSidecar.UnitAiLinkSnapshot[] unitAiLinks = TeamAiSidecarBridge.captureUnitAiLinks();
             SavestateSidecar.UnitRuntimeSnapshot[] unitRuntimes = captureUnitRuntimes();
             SavestateSidecar.TreeVisualSnapshot[] treeVisuals = captureTreeVisuals();
-            byte[][] pendingAiCommands = CommandBridge.capturePendingAiCommandBytes(engine);
+            byte[][] pendingAiCommands = CommandBridge.capturePendingAiCommandBytes(guard, engine);
             long[] liveUnitOrder = captureLiveUnitOrder();
             SavestateSidecar.GeoCellSnapshot[] geoCells = captureGeoCells(engine);
             int geoMaxTeam = captureGeoMaxTeam(engine);
@@ -166,42 +189,48 @@ final class SidecarBridge {
         }
     }
 
-    static boolean restoreSidecar(Object engine, SavestateSidecar sidecar, TasRng rng) {
-        if (engine == null || sidecar == null) {
+    static boolean restoreSidecar(
+            SingleplayerSessionGuard guard, Object engine, SavestateSidecar sidecar, TasRng rng) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || sidecar == null
+                || !SidecarHandles.isReady()
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return false;
         }
         try {
-            RwHandles.tickField.setInt(engine, sidecar.tick);
-            RwHandles.igtMsField.setInt(engine, sidecar.igtMs);
+            CoreHandles.tickField.setInt(engine, sidecar.tick);
+            CoreHandles.igtMsField.setInt(engine, sidecar.igtMs);
             EngineBridge.setGlobalSeed(engine, sidecar.globalSeed);
             if (rng != null) {
                 rng.restore(sidecar.tasRngState, sidecar.tasRngCallCount);
             }
 
-            RwHandles.corpseCounterField.setInt(engine, sidecar.corpseCounter);
-            RwHandles.stepAccumField.setFloat(engine, 0.0f);
-            RwHandles.tickScaleField.setFloat(engine, sidecar.tickScale);
-            RwHandles.lastTickDeltaField.setFloat(engine, sidecar.lastTickDelta);
-            RwHandles.speedScaleField.setFloat(engine, 1.0f);
+            CoreHandles.corpseCounterField.setInt(engine, sidecar.corpseCounter);
+            CoreHandles.stepAccumField.setFloat(engine, 0.0f);
+            CoreHandles.tickScaleField.setFloat(engine, sidecar.tickScale);
+            CoreHandles.lastTickDeltaField.setFloat(engine, sidecar.lastTickDelta);
+            CoreHandles.speedScaleField.setFloat(engine, 1.0f);
 
-            Object net = RwHandles.netEngineField.get(engine);
+            Object net = CoreHandles.netEngineField.get(engine);
             if (net != null) {
-                float currentRate = ((Float) RwHandles.netStepRateMethod.invoke(net)).floatValue();
+                float currentRate = ((Float) CoreHandles.netStepRateMethod.invoke(net)).floatValue();
                 if (currentRate != sidecar.stepRate) {
-                    RwHandles.netSetStepRateMethod.invoke(net, Float.valueOf(sidecar.stepRate), "rwtas-load");
+                    CoreHandles.netSetStepRateMethod.invoke(net, Float.valueOf(sidecar.stepRate), "rwtas-load");
                 }
             }
 
-            RwHandles.victoryField.setBoolean(engine, sidecar.victory);
-            RwHandles.defeatField.setBoolean(engine, sidecar.defeat);
-            RwHandles.isModalOpenField.setBoolean(engine, sidecar.modalOpen);
+            CoreHandles.victoryField.setBoolean(engine, sidecar.victory);
+            CoreHandles.defeatField.setBoolean(engine, sidecar.defeat);
+            CoreHandles.isModalOpenField.setBoolean(engine, sidecar.modalOpen);
 
-            Object mission = RwHandles.missionEngineField.get(engine);
+            Object mission = CoreHandles.missionEngineField.get(engine);
             if (mission != null && sidecar.hasMissionEngine) {
-                RwHandles.missionTriggerTimeField.setInt(mission, sidecar.missionTriggerTime);
-                RwHandles.missionVictoryTimeField.setInt(mission, sidecar.missionVictoryTime);
-                RwHandles.missionBriefingPendingField.setBoolean(mission, sidecar.missionBriefingPending);
-                RwHandles.missionCameraPanCooldownField.setFloat(mission, sidecar.missionCameraPanCooldown);
+                SidecarHandles.missionTriggerTimeField.setInt(mission, sidecar.missionTriggerTime);
+                SidecarHandles.missionVictoryTimeField.setInt(mission, sidecar.missionVictoryTime);
+                CoreHandles.missionBriefingPendingField.setBoolean(mission, sidecar.missionBriefingPending);
+                SidecarHandles.missionCameraPanCooldownField.setFloat(mission, sidecar.missionCameraPanCooldown);
             }
 
             Map<Long, Object> objectsById = indexAllGameObjects();
@@ -216,17 +245,17 @@ final class SidecarBridge {
                     sidecar.teams, objectsById, baseZonesByKey, restoredBaseZones, restoredAiTeams);
             TeamAiSidecarBridge.restoreUnitAiLinks(sidecar.unitAiLinks, baseZonesByKey);
             for (Object baseZone : restoredBaseZones) {
-                RwHandles.aiBaseRefreshCacheMethod.invoke(baseZone);
+                SidecarHandles.aiBaseRefreshCacheMethod.invoke(baseZone);
             }
             for (Object aiTeam : restoredAiTeams) {
-                RwHandles.aiRefreshCountsMethod.invoke(aiTeam);
+                SidecarHandles.aiRefreshCountsMethod.invoke(aiTeam);
             }
             restoreUnitRuntimes(sidecar.unitRuntimes, objectsById);
             restoreTreeVisuals(sidecar.treeVisuals, objectsById);
 
             PathSidecarBridge.enforceSynchronousPathfinding(engine);
             PathSidecarBridge.restorePathState(engine, sidecar.pathState);
-            CommandBridge.restorePendingAiCommandBytes(engine, sidecar.pendingAiCommands);
+            CommandBridge.restorePendingAiCommandBytes(guard, engine, sidecar.pendingAiCommands);
             return true;
         } catch (Throwable t) {
             TasLogger.error("Failed to restore SavestateSidecar", t);
@@ -236,14 +265,14 @@ final class SidecarBridge {
 
     private static Map<Long, Object> indexAllGameObjects() throws Throwable {
         Map<Long, Object> map = new HashMap<Long, Object>();
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (allObj instanceof List) {
             List<?> allList = (List<?>) allObj;
             int n = allList.size();
             for (int i = 0; i < n; i++) {
                 Object obj = allList.get(i);
                 if (obj != null) {
-                    map.put(Long.valueOf(RwHandles.gameObjectIdField.getLong(obj)), obj);
+                    map.put(Long.valueOf(CommandHandles.gameObjectIdField.getLong(obj)), obj);
                 }
             }
         }
@@ -251,7 +280,7 @@ final class SidecarBridge {
     }
 
     private static long[] captureLiveUnitOrder() throws Throwable {
-        Object liveObj = RwHandles.unitLiveListField.get(null);
+        Object liveObj = CommandHandles.unitLiveListField.get(null);
         if (!(liveObj instanceof List)) {
             return new long[0];
         }
@@ -260,16 +289,16 @@ final class SidecarBridge {
         long[] ids = new long[n];
         for (int i = 0; i < n; i++) {
             Object u = liveList.get(i);
-            ids[i] = (u != null) ? RwHandles.gameObjectIdField.getLong(u) : -1L;
+            ids[i] = (u != null) ? CommandHandles.gameObjectIdField.getLong(u) : -1L;
         }
         return ids;
     }
 
     private static void restoreLiveUnitOrder(long[] liveUnitOrder, Map<Long, Object> objectsById) throws Throwable {
-        if (liveUnitOrder == null || liveUnitOrder.length == 0 || RwHandles.unitListAddMethod == null) {
+        if (liveUnitOrder == null || liveUnitOrder.length == 0 || SidecarHandles.unitListAddMethod == null) {
             return;
         }
-        Object liveObj = RwHandles.unitLiveListField.get(null);
+        Object liveObj = CommandHandles.unitLiveListField.get(null);
         if (!(liveObj instanceof List)) {
             return;
         }
@@ -288,31 +317,31 @@ final class SidecarBridge {
                 continue;
             }
             Object u = objectsById.get(Long.valueOf(id));
-            if (u != null && RwHandles.unitClass.isInstance(u)) {
-                RwHandles.unitListAddMethod.invoke(liveObj, u);
+            if (u != null && CommandHandles.unitClass.isInstance(u)) {
+                SidecarHandles.unitListAddMethod.invoke(liveObj, u);
                 addedIds.add(Long.valueOf(id));
             }
         }
         for (Object u : existing) {
-            long id = RwHandles.gameObjectIdField.getLong(u);
-            if (!addedIds.contains(Long.valueOf(id)) && RwHandles.unitClass.isInstance(u)) {
-                RwHandles.unitListAddMethod.invoke(liveObj, u);
+            long id = CommandHandles.gameObjectIdField.getLong(u);
+            if (!addedIds.contains(Long.valueOf(id)) && CommandHandles.unitClass.isInstance(u)) {
+                SidecarHandles.unitListAddMethod.invoke(liveObj, u);
                 addedIds.add(Long.valueOf(id));
             }
         }
     }
 
     private static int captureGeoMaxTeam(Object engine) throws Throwable {
-        Object geoIndex = RwHandles.unitGeoIndexField.get(engine);
-        return geoIndex != null ? RwHandles.geoIndexMaxTeamField.getInt(geoIndex) : 0;
+        Object geoIndex = CoreHandles.unitGeoIndexField.get(engine);
+        return geoIndex != null ? SidecarHandles.geoIndexMaxTeamField.getInt(geoIndex) : 0;
     }
 
     private static SavestateSidecar.GeoCellSnapshot[] captureGeoCells(Object engine) throws Throwable {
-        Object geoIndex = RwHandles.unitGeoIndexField.get(engine);
+        Object geoIndex = CoreHandles.unitGeoIndexField.get(engine);
         if (geoIndex == null) {
             return new SavestateSidecar.GeoCellSnapshot[0];
         }
-        Object gridObj = RwHandles.geoIndexGridField.get(geoIndex);
+        Object gridObj = SidecarHandles.geoIndexGridField.get(geoIndex);
         if (gridObj == null) {
             return new SavestateSidecar.GeoCellSnapshot[0];
         }
@@ -338,20 +367,20 @@ final class SidecarBridge {
         if (cell == null) {
             return null;
         }
-        Object allBucket = RwHandles.geoCellAllField.get(cell);
+        Object allBucket = SidecarHandles.geoCellAllField.get(cell);
         if (allBucket == null) {
             return null;
         }
-        int size = RwHandles.geoBucketSizeField.getInt(allBucket);
-        float maxRadius = RwHandles.geoCellMaxRadiusField.getFloat(cell);
+        int size = SidecarHandles.geoBucketSizeField.getInt(allBucket);
+        float maxRadius = SidecarHandles.geoCellMaxRadiusField.getFloat(cell);
         if (size <= 0 && maxRadius == 0.0f) {
             return null;
         }
-        Object arr = RwHandles.geoBucketArrayField.get(allBucket);
+        Object arr = SidecarHandles.geoBucketArrayField.get(allBucket);
         long[] ids = new long[size];
         for (int i = 0; i < size; i++) {
             Object u = (arr != null && i < Array.getLength(arr)) ? Array.get(arr, i) : null;
-            ids[i] = (u != null) ? RwHandles.gameObjectIdField.getLong(u) : -1L;
+            ids[i] = (u != null) ? CommandHandles.gameObjectIdField.getLong(u) : -1L;
         }
         return new SavestateSidecar.GeoCellSnapshot((short) ((x << 5) | (y & 31)), maxRadius, ids);
     }
@@ -364,11 +393,11 @@ final class SidecarBridge {
         if (geoCells == null || geoCells.length == 0) {
             return;
         }
-        Object geoIndex = RwHandles.unitGeoIndexField.get(engine);
+        Object geoIndex = CoreHandles.unitGeoIndexField.get(engine);
         if (geoIndex == null) {
             return;
         }
-        Object gridObj = RwHandles.geoIndexGridField.get(geoIndex);
+        Object gridObj = SidecarHandles.geoIndexGridField.get(geoIndex);
         if (gridObj == null) {
             return;
         }
@@ -380,7 +409,7 @@ final class SidecarBridge {
             }
             int cols = Array.getLength(colObj);
             for (int y = 0; y < cols; y++) {
-                Array.set(colObj, y, RwHandles.geoCellCtor.newInstance());
+                Array.set(colObj, y, SidecarHandles.geoCellCtor.newInstance());
             }
         }
         resetLiveUnitGeoCoords();
@@ -400,23 +429,23 @@ final class SidecarBridge {
                     continue;
                 }
                 Object u = objectsById.get(Long.valueOf(uid));
-                if (u == null || !RwHandles.unitClass.isInstance(u)) {
+                if (u == null || !CommandHandles.unitClass.isInstance(u)) {
                     continue;
                 }
-                Object team = RwHandles.unitTeamField.get(u);
-                int teamId = (team != null) ? RwHandles.teamIdField.getInt(team) : -2;
-                RwHandles.unitGeoXField.setInt(u, x);
-                RwHandles.unitGeoYField.setInt(u, y);
-                RwHandles.unitGeoTeamField.setInt(u, teamId);
-                RwHandles.geoCellAddMethod.invoke(cell, u);
+                Object team = CommandHandles.unitTeamField.get(u);
+                int teamId = (team != null) ? CoreHandles.teamIdField.getInt(team) : -2;
+                SidecarHandles.unitGeoXField.setInt(u, x);
+                SidecarHandles.unitGeoYField.setInt(u, y);
+                SidecarHandles.unitGeoTeamField.setInt(u, teamId);
+                SidecarHandles.geoCellAddMethod.invoke(cell, u);
             }
-            RwHandles.geoCellMaxRadiusField.setFloat(cell, snap.maxRadius);
+            SidecarHandles.geoCellMaxRadiusField.setFloat(cell, snap.maxRadius);
         }
-        RwHandles.geoIndexMaxTeamField.setInt(geoIndex, geoMaxTeam);
+        SidecarHandles.geoIndexMaxTeamField.setInt(geoIndex, geoMaxTeam);
     }
 
     private static void resetLiveUnitGeoCoords() throws Throwable {
-        Object liveObj = RwHandles.unitLiveListField.get(null);
+        Object liveObj = CommandHandles.unitLiveListField.get(null);
         if (!(liveObj instanceof List)) {
             return;
         }
@@ -424,27 +453,27 @@ final class SidecarBridge {
         for (int i = 0; i < liveList.size(); i++) {
             Object u = liveList.get(i);
             if (u != null) {
-                RwHandles.unitGeoXField.setInt(u, -1);
-                RwHandles.unitGeoYField.setInt(u, -1);
-                RwHandles.unitGeoTeamField.setInt(u, -2);
+                SidecarHandles.unitGeoXField.setInt(u, -1);
+                SidecarHandles.unitGeoYField.setInt(u, -1);
+                SidecarHandles.unitGeoTeamField.setInt(u, -2);
             }
         }
     }
 
     private static float captureMapFogRefreshTimer(Object engine) throws Throwable {
-        Object map = RwHandles.gameMapField.get(engine);
-        return (map != null) ? RwHandles.mapFogRefreshTimerField.getFloat(map) : 0.0f;
+        Object map = CoreHandles.gameMapField.get(engine);
+        return (map != null) ? SidecarHandles.mapFogRefreshTimerField.getFloat(map) : 0.0f;
     }
 
     private static void restoreMapFogRefreshTimer(Object engine, float timer) throws Throwable {
-        Object map = RwHandles.gameMapField.get(engine);
+        Object map = CoreHandles.gameMapField.get(engine);
         if (map != null) {
-            RwHandles.mapFogRefreshTimerField.setFloat(map, timer);
+            SidecarHandles.mapFogRefreshTimerField.setFloat(map, timer);
         }
     }
 
     private static SavestateSidecar.ProjectileExtraSnapshot[] captureProjectileExtras() throws Throwable {
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (!(allObj instanceof List)) {
             return new SavestateSidecar.ProjectileExtraSnapshot[0];
         }
@@ -454,16 +483,16 @@ final class SidecarBridge {
         int n = allList.size();
         for (int i = 0; i < n; i++) {
             Object obj = allList.get(i);
-            if (obj == null || !RwHandles.projectileClass.isInstance(obj)) {
+            if (obj == null || !SidecarHandles.projectileClass.isInstance(obj)) {
                 continue;
             }
-            float vx = RwHandles.projVelXField.getFloat(obj);
-            float vy = RwHandles.projVelYField.getFloat(obj);
-            float vz = RwHandles.projVelZField.getFloat(obj);
-            float wob = RwHandles.projWobblePhaseField.getFloat(obj);
+            float vx = SidecarHandles.projVelXField.getFloat(obj);
+            float vy = SidecarHandles.projVelYField.getFloat(obj);
+            float vz = SidecarHandles.projVelZField.getFloat(obj);
+            float wob = SidecarHandles.projWobblePhaseField.getFloat(obj);
             if (vx != 0.0f || vy != 0.0f || vz != 0.0f || wob != 0.0f) {
                 list.add(new SavestateSidecar.ProjectileExtraSnapshot(
-                        RwHandles.gameObjectIdField.getLong(obj), vx, vy, vz, wob));
+                        CommandHandles.gameObjectIdField.getLong(obj), vx, vy, vz, wob));
             }
         }
         return list.toArray(new SavestateSidecar.ProjectileExtraSnapshot[list.size()]);
@@ -477,62 +506,88 @@ final class SidecarBridge {
         }
         for (SavestateSidecar.ProjectileExtraSnapshot snap : extras) {
             Object obj = objectsById.get(Long.valueOf(snap.projId));
-            if (obj != null && RwHandles.projectileClass.isInstance(obj)) {
-                RwHandles.projVelXField.setFloat(obj, snap.velX);
-                RwHandles.projVelYField.setFloat(obj, snap.velY);
-                RwHandles.projVelZField.setFloat(obj, snap.velZ);
-                RwHandles.projWobblePhaseField.setFloat(obj, snap.wobblePhase);
+            if (obj != null && SidecarHandles.projectileClass.isInstance(obj)) {
+                SidecarHandles.projVelXField.setFloat(obj, snap.velX);
+                SidecarHandles.projVelYField.setFloat(obj, snap.velY);
+                SidecarHandles.projVelZField.setFloat(obj, snap.velZ);
+                SidecarHandles.projWobblePhaseField.setFloat(obj, snap.wobblePhase);
             }
         }
     }
 
     private static float captureHoverBobPhase(Object obj) throws Throwable {
-        if (RwHandles.hoverExpTankClass.isInstance(obj)) {
-            return RwHandles.hoverExpPhaseField.getFloat(obj);
+        if (SidecarHandles.hoverExpTankClass != null
+                && SidecarHandles.hoverExpPhaseField != null
+                && SidecarHandles.hoverExpTankClass.isInstance(obj)) {
+            return SidecarHandles.hoverExpPhaseField.getFloat(obj);
         }
-        if (RwHandles.hoverHeavyTankClass.isInstance(obj)) {
-            return RwHandles.hoverHeavyPhaseField.getFloat(obj);
+        if (SidecarHandles.hoverHeavyTankClass != null
+                && SidecarHandles.hoverHeavyPhaseField != null
+                && SidecarHandles.hoverHeavyTankClass.isInstance(obj)) {
+            return SidecarHandles.hoverHeavyPhaseField.getFloat(obj);
         }
-        if (RwHandles.hoverTankClass.isInstance(obj)) {
-            return RwHandles.hoverTankPhaseField.getFloat(obj);
+        if (SidecarHandles.hoverTankClass != null
+                && SidecarHandles.hoverTankPhaseField != null
+                && SidecarHandles.hoverTankClass.isInstance(obj)) {
+            return SidecarHandles.hoverTankPhaseField.getFloat(obj);
         }
-        if (RwHandles.hoverCraftClass.isInstance(obj)) {
-            return RwHandles.hoverCraftPhaseField.getFloat(obj);
+        if (SidecarHandles.hoverCraftClass != null
+                && SidecarHandles.hoverCraftPhaseField != null
+                && SidecarHandles.hoverCraftClass.isInstance(obj)) {
+            return SidecarHandles.hoverCraftPhaseField.getFloat(obj);
         }
-        if (RwHandles.airGunshipClass.isInstance(obj)) {
-            return RwHandles.airGunshipPhaseField.getFloat(obj);
+        if (SidecarHandles.airGunshipClass != null
+                && SidecarHandles.airGunshipPhaseField != null
+                && SidecarHandles.airGunshipClass.isInstance(obj)) {
+            return SidecarHandles.airGunshipPhaseField.getFloat(obj);
         }
-        if (RwHandles.airAmphibJetClass.isInstance(obj)) {
-            return RwHandles.airAmphibJetPhaseField.getFloat(obj);
+        if (SidecarHandles.airAmphibJetClass != null
+                && SidecarHandles.airAmphibJetPhaseField != null
+                && SidecarHandles.airAmphibJetClass.isInstance(obj)) {
+            return SidecarHandles.airAmphibJetPhaseField.getFloat(obj);
         }
         return Float.NaN;
     }
 
     private static void restoreHoverBobPhase(Object obj, float phase) throws Throwable {
-        if (RwHandles.hoverExpTankClass.isInstance(obj)) {
-            RwHandles.hoverExpPhaseField.setFloat(obj, phase);
-        } else if (RwHandles.hoverHeavyTankClass.isInstance(obj)) {
-            RwHandles.hoverHeavyPhaseField.setFloat(obj, phase);
-        } else if (RwHandles.hoverTankClass.isInstance(obj)) {
-            RwHandles.hoverTankPhaseField.setFloat(obj, phase);
-        } else if (RwHandles.hoverCraftClass.isInstance(obj)) {
-            RwHandles.hoverCraftPhaseField.setFloat(obj, phase);
-        } else if (RwHandles.airGunshipClass.isInstance(obj)) {
-            RwHandles.airGunshipPhaseField.setFloat(obj, phase);
-        } else if (RwHandles.airAmphibJetClass.isInstance(obj)) {
-            RwHandles.airAmphibJetPhaseField.setFloat(obj, phase);
+        if (SidecarHandles.hoverExpTankClass != null
+                && SidecarHandles.hoverExpPhaseField != null
+                && SidecarHandles.hoverExpTankClass.isInstance(obj)) {
+            SidecarHandles.hoverExpPhaseField.setFloat(obj, phase);
+        } else if (SidecarHandles.hoverHeavyTankClass != null
+                && SidecarHandles.hoverHeavyPhaseField != null
+                && SidecarHandles.hoverHeavyTankClass.isInstance(obj)) {
+            SidecarHandles.hoverHeavyPhaseField.setFloat(obj, phase);
+        } else if (SidecarHandles.hoverTankClass != null
+                && SidecarHandles.hoverTankPhaseField != null
+                && SidecarHandles.hoverTankClass.isInstance(obj)) {
+            SidecarHandles.hoverTankPhaseField.setFloat(obj, phase);
+        } else if (SidecarHandles.hoverCraftClass != null
+                && SidecarHandles.hoverCraftPhaseField != null
+                && SidecarHandles.hoverCraftClass.isInstance(obj)) {
+            SidecarHandles.hoverCraftPhaseField.setFloat(obj, phase);
+        } else if (SidecarHandles.airGunshipClass != null
+                && SidecarHandles.airGunshipPhaseField != null
+                && SidecarHandles.airGunshipClass.isInstance(obj)) {
+            SidecarHandles.airGunshipPhaseField.setFloat(obj, phase);
+        } else if (SidecarHandles.airAmphibJetClass != null
+                && SidecarHandles.airAmphibJetPhaseField != null
+                && SidecarHandles.airAmphibJetClass.isInstance(obj)) {
+            SidecarHandles.airAmphibJetPhaseField.setFloat(obj, phase);
         }
     }
 
     private static SavestateSidecar.UnitRuntimeSnapshot[] captureUnitRuntimes() throws Throwable {
         List<SavestateSidecar.UnitRuntimeSnapshot> list = new ArrayList<SavestateSidecar.UnitRuntimeSnapshot>();
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (allObj instanceof List) {
             List<?> allList = (List<?>) allObj;
             int n = allList.size();
             for (int i = 0; i < n; i++) {
                 Object obj = allList.get(i);
-                if (obj == null || !RwHandles.unitClass.isInstance(obj) || RwHandles.treeClass.isInstance(obj)) {
+                if (obj == null
+                        || !CommandHandles.unitClass.isInstance(obj)
+                        || CommandHandles.treeClass.isInstance(obj)) {
                     continue;
                 }
                 list.add(captureSingleUnitRuntime(obj));
@@ -542,11 +597,11 @@ final class SidecarBridge {
     }
 
     private static SavestateSidecar.UnitRuntimeSnapshot captureSingleUnitRuntime(Object obj) throws Throwable {
-        long unitId = RwHandles.gameObjectIdField.getLong(obj);
-        boolean sepDirty = RwHandles.unitSeparationDirtyField.getBoolean(obj);
+        long unitId = CommandHandles.gameObjectIdField.getLong(obj);
+        boolean sepDirty = SidecarHandles.unitSeparationDirtyField.getBoolean(obj);
         SavestateSidecar.TurretExtraSnapshot[] turrets = captureTurretExtras(obj);
 
-        boolean isOrderable = RwHandles.orderableUnitClass.isInstance(obj);
+        boolean isOrderable = CommandHandles.orderableUnitClass.isInstance(obj);
         float targetScanTimer = 0.0f;
         float stuckTimer = 0.0f;
         boolean firstTickInit = false;
@@ -560,29 +615,29 @@ final class SidecarBridge {
         boolean repairActive = false;
         boolean blockedMove = false;
         if (isOrderable) {
-            targetScanTimer = RwHandles.unitTargetScanTimerField.getFloat(obj);
-            stuckTimer = RwHandles.unitStuckTimerField.getFloat(obj);
-            firstTickInit = RwHandles.unitFirstTickInitField.getBoolean(obj);
-            neighborActive = RwHandles.unitNeighborActiveField.getBoolean(obj);
-            neighborNextMs = RwHandles.unitNeighborNextMsField.getInt(obj);
-            Object colUnit = RwHandles.unitCollisionUnitField.get(obj);
+            targetScanTimer = SidecarHandles.unitTargetScanTimerField.getFloat(obj);
+            stuckTimer = SidecarHandles.unitStuckTimerField.getFloat(obj);
+            firstTickInit = SidecarHandles.unitFirstTickInitField.getBoolean(obj);
+            neighborActive = SidecarHandles.unitNeighborActiveField.getBoolean(obj);
+            neighborNextMs = SidecarHandles.unitNeighborNextMsField.getInt(obj);
+            Object colUnit = SidecarHandles.unitCollisionUnitField.get(obj);
             if (colUnit != null) {
-                collisionUnitId = RwHandles.gameObjectIdField.getLong(colUnit);
+                collisionUnitId = CommandHandles.gameObjectIdField.getLong(colUnit);
             }
-            collisionTick = RwHandles.unitCollisionTickField.getInt(obj);
-            formationGroupId = RwHandles.unitFormationGroupField.getInt(obj);
-            repairActive = RwHandles.unitRepairActiveField.getBoolean(obj);
-            blockedMove = RwHandles.unitBlockedMoveField.getBoolean(obj);
-            int nbCount = RwHandles.unitNeighborCountField.getByte(obj) & 0xFF;
-            Object nbUnitsArr = RwHandles.unitNeighborUnitsField.get(obj);
-            float[] nbDistsArr = (float[]) RwHandles.unitNeighborDistsField.get(obj);
+            collisionTick = SidecarHandles.unitCollisionTickField.getInt(obj);
+            formationGroupId = SidecarHandles.unitFormationGroupField.getInt(obj);
+            repairActive = SidecarHandles.unitRepairActiveField.getBoolean(obj);
+            blockedMove = SidecarHandles.unitBlockedMoveField.getBoolean(obj);
+            int nbCount = SidecarHandles.unitNeighborCountField.getByte(obj) & 0xFF;
+            Object nbUnitsArr = SidecarHandles.unitNeighborUnitsField.get(obj);
+            float[] nbDistsArr = (float[]) SidecarHandles.unitNeighborDistsField.get(obj);
             if (nbCount > 0 && nbUnitsArr != null && nbDistsArr != null) {
                 int lim = Math.min(nbCount, Math.min(Array.getLength(nbUnitsArr), nbDistsArr.length));
                 neighborUnitIds = new long[lim];
                 neighborDists = new float[lim];
                 for (int j = 0; j < lim; j++) {
                     Object nb = Array.get(nbUnitsArr, j);
-                    neighborUnitIds[j] = (nb != null) ? RwHandles.gameObjectIdField.getLong(nb) : -1L;
+                    neighborUnitIds[j] = (nb != null) ? CommandHandles.gameObjectIdField.getLong(nb) : -1L;
                     neighborDists[j] = nbDistsArr[j];
                 }
             }
@@ -609,7 +664,7 @@ final class SidecarBridge {
     }
 
     private static SavestateSidecar.TurretExtraSnapshot[] captureTurretExtras(Object obj) throws Throwable {
-        Object turretsArr = RwHandles.unitTurretsField.get(obj);
+        Object turretsArr = SidecarHandles.unitTurretsField.get(obj);
         if (turretsArr == null) {
             return new SavestateSidecar.TurretExtraSnapshot[0];
         }
@@ -619,11 +674,11 @@ final class SidecarBridge {
             Object ts = Array.get(turretsArr, t);
             if (ts != null) {
                 turrets[t] = new SavestateSidecar.TurretExtraSnapshot(
-                        RwHandles.turretIdleAngleField.getFloat(ts),
-                        RwHandles.turretFlagGField.getBoolean(ts),
-                        RwHandles.turretSweepTimerField.getFloat(ts),
-                        RwHandles.turretSweepTargetField.getFloat(ts),
-                        RwHandles.turretFlagMField.getBoolean(ts));
+                        SidecarHandles.turretIdleAngleField.getFloat(ts),
+                        SidecarHandles.turretFlagGField.getBoolean(ts),
+                        SidecarHandles.turretSweepTimerField.getFloat(ts),
+                        SidecarHandles.turretSweepTargetField.getFloat(ts),
+                        SidecarHandles.turretFlagMField.getBoolean(ts));
             } else {
                 turrets[t] = new SavestateSidecar.TurretExtraSnapshot(0.0f, false, 0.0f, 0.0f, false);
             }
@@ -639,16 +694,16 @@ final class SidecarBridge {
         }
         for (SavestateSidecar.UnitRuntimeSnapshot snap : runtimes) {
             Object obj = objectsById.get(Long.valueOf(snap.unitId));
-            if (obj == null || !RwHandles.unitClass.isInstance(obj)) {
+            if (obj == null || !CommandHandles.unitClass.isInstance(obj)) {
                 continue;
             }
-            RwHandles.unitSeparationDirtyField.setBoolean(obj, snap.separationDirty);
+            SidecarHandles.unitSeparationDirtyField.setBoolean(obj, snap.separationDirty);
             restoreTurretExtras(obj, snap.turrets);
 
             if (!Float.isNaN(snap.hoverBobPhase)) {
                 restoreHoverBobPhase(obj, snap.hoverBobPhase);
             }
-            if (snap.isOrderable && RwHandles.orderableUnitClass.isInstance(obj)) {
+            if (snap.isOrderable && CommandHandles.orderableUnitClass.isInstance(obj)) {
                 restoreOrderableUnitRuntime(obj, snap, objectsById);
             }
         }
@@ -656,7 +711,7 @@ final class SidecarBridge {
 
     private static void restoreTurretExtras(
             Object obj, SavestateSidecar.TurretExtraSnapshot[] turrets) throws Throwable {
-        Object turretsArr = RwHandles.unitTurretsField.get(obj);
+        Object turretsArr = SidecarHandles.unitTurretsField.get(obj);
         if (turretsArr == null || turrets.length == 0) {
             return;
         }
@@ -665,11 +720,11 @@ final class SidecarBridge {
             Object ts = Array.get(turretsArr, t);
             if (ts != null) {
                 SavestateSidecar.TurretExtraSnapshot tSnap = turrets[t];
-                RwHandles.turretIdleAngleField.setFloat(ts, tSnap.idleAngle);
-                RwHandles.turretFlagGField.setBoolean(ts, tSnap.flagG);
-                RwHandles.turretSweepTimerField.setFloat(ts, tSnap.sweepTimer);
-                RwHandles.turretSweepTargetField.setFloat(ts, tSnap.sweepTarget);
-                RwHandles.turretFlagMField.setBoolean(ts, tSnap.flagM);
+                SidecarHandles.turretIdleAngleField.setFloat(ts, tSnap.idleAngle);
+                SidecarHandles.turretFlagGField.setBoolean(ts, tSnap.flagG);
+                SidecarHandles.turretSweepTimerField.setFloat(ts, tSnap.sweepTimer);
+                SidecarHandles.turretSweepTargetField.setFloat(ts, tSnap.sweepTarget);
+                SidecarHandles.turretFlagMField.setBoolean(ts, tSnap.flagM);
             }
         }
     }
@@ -678,30 +733,30 @@ final class SidecarBridge {
             Object obj,
             SavestateSidecar.UnitRuntimeSnapshot snap,
             Map<Long, Object> objectsById) throws Throwable {
-        RwHandles.unitTargetScanTimerField.setFloat(obj, snap.targetScanTimer);
-        RwHandles.unitStuckTimerField.setFloat(obj, snap.stuckTimer);
-        RwHandles.unitFirstTickInitField.setBoolean(obj, snap.firstTickInit);
-        RwHandles.unitNeighborActiveField.setBoolean(obj, snap.neighborActive);
-        RwHandles.unitNeighborNextMsField.setInt(obj, snap.neighborNextMs);
+        SidecarHandles.unitTargetScanTimerField.setFloat(obj, snap.targetScanTimer);
+        SidecarHandles.unitStuckTimerField.setFloat(obj, snap.stuckTimer);
+        SidecarHandles.unitFirstTickInitField.setBoolean(obj, snap.firstTickInit);
+        SidecarHandles.unitNeighborActiveField.setBoolean(obj, snap.neighborActive);
+        SidecarHandles.unitNeighborNextMsField.setInt(obj, snap.neighborNextMs);
         Object colUnit = snap.collisionUnitId >= 0L ? objectsById.get(Long.valueOf(snap.collisionUnitId)) : null;
-        RwHandles.unitCollisionUnitField.set(
-                obj, (colUnit != null && RwHandles.unitClass.isInstance(colUnit)) ? colUnit : null);
-        RwHandles.unitCollisionTickField.setInt(obj, snap.collisionTick);
-        RwHandles.unitFormationGroupField.setInt(obj, snap.formationGroupId);
-        RwHandles.unitRepairActiveField.setBoolean(obj, snap.repairActive);
-        RwHandles.unitBlockedMoveField.setBoolean(obj, snap.blockedMove);
+        SidecarHandles.unitCollisionUnitField.set(
+                obj, (colUnit != null && CommandHandles.unitClass.isInstance(colUnit)) ? colUnit : null);
+        SidecarHandles.unitCollisionTickField.setInt(obj, snap.collisionTick);
+        SidecarHandles.unitFormationGroupField.setInt(obj, snap.formationGroupId);
+        SidecarHandles.unitRepairActiveField.setBoolean(obj, snap.repairActive);
+        SidecarHandles.unitBlockedMoveField.setBoolean(obj, snap.blockedMove);
 
-        Object nbUnitsArr = RwHandles.unitNeighborUnitsField.get(obj);
-        float[] nbDistsArr = (float[]) RwHandles.unitNeighborDistsField.get(obj);
+        Object nbUnitsArr = SidecarHandles.unitNeighborUnitsField.get(obj);
+        float[] nbDistsArr = (float[]) SidecarHandles.unitNeighborDistsField.get(obj);
         if (snap.neighborUnitIds.length > 0) {
             int cap = Math.max(10, snap.neighborUnitIds.length);
             if (nbUnitsArr == null || Array.getLength(nbUnitsArr) < cap) {
-                nbUnitsArr = Array.newInstance(RwHandles.unitClass, cap);
-                RwHandles.unitNeighborUnitsField.set(obj, nbUnitsArr);
+                nbUnitsArr = Array.newInstance(CommandHandles.unitClass, cap);
+                SidecarHandles.unitNeighborUnitsField.set(obj, nbUnitsArr);
             }
             if (nbDistsArr == null || nbDistsArr.length < cap) {
                 nbDistsArr = new float[cap];
-                RwHandles.unitNeighborDistsField.set(obj, nbDistsArr);
+                SidecarHandles.unitNeighborDistsField.set(obj, nbDistsArr);
             }
         }
         if (nbUnitsArr != null && nbDistsArr != null) {
@@ -710,32 +765,35 @@ final class SidecarBridge {
             for (int j = 0; j < count; j++) {
                 long nbId = snap.neighborUnitIds[j];
                 Object nbObj = nbId >= 0L ? objectsById.get(Long.valueOf(nbId)) : null;
-                Array.set(nbUnitsArr, j, (nbObj != null && RwHandles.unitClass.isInstance(nbObj)) ? nbObj : null);
+                Array.set(
+                        nbUnitsArr,
+                        j,
+                        (nbObj != null && CommandHandles.unitClass.isInstance(nbObj)) ? nbObj : null);
                 nbDistsArr[j] = j < snap.neighborDists.length ? snap.neighborDists[j] : 0.0f;
             }
             for (int j = count; j < arrLen; j++) {
                 Array.set(nbUnitsArr, j, null);
                 nbDistsArr[j] = 0.0f;
             }
-            RwHandles.unitNeighborCountField.setByte(obj, (byte) count);
+            SidecarHandles.unitNeighborCountField.setByte(obj, (byte) count);
         } else {
-            RwHandles.unitNeighborCountField.setByte(obj, (byte) 0);
+            SidecarHandles.unitNeighborCountField.setByte(obj, (byte) 0);
         }
     }
 
     private static SavestateSidecar.TreeVisualSnapshot[] captureTreeVisuals() throws Throwable {
         List<SavestateSidecar.TreeVisualSnapshot> list = new ArrayList<SavestateSidecar.TreeVisualSnapshot>();
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (allObj instanceof List) {
             List<?> allList = (List<?>) allObj;
             int n = allList.size();
             for (int i = 0; i < n; i++) {
                 Object obj = allList.get(i);
-                if (obj != null && RwHandles.treeClass.isInstance(obj)) {
+                if (obj != null && CommandHandles.treeClass.isInstance(obj)) {
                     list.add(new SavestateSidecar.TreeVisualSnapshot(
-                            RwHandles.gameObjectIdField.getLong(obj),
-                            RwHandles.treeScaleField.getFloat(obj),
-                            RwHandles.treeFrameYField.getInt(obj)));
+                            CommandHandles.gameObjectIdField.getLong(obj),
+                            SidecarHandles.treeScaleField.getFloat(obj),
+                            SidecarHandles.treeFrameYField.getInt(obj)));
                 }
             }
         }
@@ -750,9 +808,9 @@ final class SidecarBridge {
         }
         for (SavestateSidecar.TreeVisualSnapshot snap : trees) {
             Object obj = objectsById.get(Long.valueOf(snap.unitId));
-            if (obj != null && RwHandles.treeClass.isInstance(obj)) {
-                RwHandles.treeScaleField.setFloat(obj, snap.scale);
-                RwHandles.treeFrameYField.setInt(obj, snap.frameY);
+            if (obj != null && CommandHandles.treeClass.isInstance(obj)) {
+                SidecarHandles.treeScaleField.setFloat(obj, snap.scale);
+                SidecarHandles.treeFrameYField.setInt(obj, snap.frameY);
             }
         }
     }

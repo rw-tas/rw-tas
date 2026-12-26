@@ -21,6 +21,7 @@ public final class TasMovie {
     private final Map<Long, UnitMetadata> unitRegistry = new LinkedHashMap<Long, UnitMetadata>();
     private final NavigableMap<Integer, String> checkpoints = new TreeMap<Integer, String>();
     private int totalCommandCount;
+    private long revision;
 
     public TasMovie(MovieHeader header) {
         if (header == null) {
@@ -35,8 +36,14 @@ public final class TasMovie {
     }
 
     public synchronized void addCommand(TasCommand command) {
+        if (addCommandInternal(command)) {
+            revision++;
+        }
+    }
+
+    private boolean addCommandInternal(TasCommand command) {
         if (command == null || command.isNoOp()) {
-            return;
+            return false;
         }
         Integer key = Integer.valueOf(command.tick);
         List<TasCommand> list = commandsByTick.get(key);
@@ -50,6 +57,7 @@ public final class TasMovie {
         list.add(normalized);
         totalCommandCount++;
         header.advanceTotalTicks(command.tick + 1);
+        return true;
     }
 
     public synchronized List<TasCommand> getCommandsAtTick(int tick) {
@@ -95,11 +103,23 @@ public final class TasMovie {
         cpTail.clear();
 
         header.setTotalTicks(tick);
+        revision++;
         return removed;
     }
 
     public synchronized int getTotalCommandCount() {
         return totalCommandCount;
+    }
+
+    /** Monotonic revision counter incremented on every movie command, metadata, checkpoint, or header mutation. */
+    public synchronized long getRevision() {
+        return revision;
+    }
+
+    /** Increments the movie revision counter (called on header/metadata edits). */
+    public synchronized long bumpRevision() {
+        revision++;
+        return revision;
     }
 
     /** Removes a single command by exact {@code (tick, seq)} and re-normalizes remaining seq indices at that tick. */
@@ -119,6 +139,7 @@ public final class TasMovie {
         if (totalCommandCount < 0) {
             recountCommands();
         }
+        revision++;
         return true;
     }
 
@@ -135,6 +156,7 @@ public final class TasMovie {
         if (updated.tick == oldTick) {
             oldList.set(oldSeq, updated.withTickAndSeq(oldTick, oldSeq));
             header.advanceTotalTicks(oldTick + 1);
+            revision++;
             return true;
         }
         oldList.remove(oldSeq);
@@ -144,7 +166,8 @@ public final class TasMovie {
         } else {
             renumberSeq(oldList, oldTick);
         }
-        addCommand(updated);
+        addCommandInternal(updated);
+        revision++;
         return true;
     }
 
@@ -186,15 +209,16 @@ public final class TasMovie {
         totalCommandCount = 0;
         if (newCommands != null) {
             for (int i = 0; i < newCommands.size(); i++) {
-                addCommand(newCommands.get(i));
+                addCommandInternal(newCommands.get(i));
             }
         }
+        revision++;
     }
 
     /**
      * Replaces all movie commands with {@code newCommands} (re-sorting by tick and normalizing seq
-     * indices) and returns the earliest simulation tick at which the canonical command list changed,
-     * or {@code -1} if the resulting commands are identical to before.
+     * indices) and returns the earliest simulation tick at which the canonical gameplay command list
+     * changed (ignoring display-only {@code unitTags}), or {@code -1} if gameplay commands are identical.
      */
     public synchronized int replaceAllCommandsAndDiff(List<TasCommand> newCommands) {
         List<TasCommand> prevSorted = getAllCommandsSorted();
@@ -205,7 +229,8 @@ public final class TasMovie {
 
     /**
      * Finds the earliest simulation tick at which two canonically tick/seq-sorted command lists
-     * differ, or {@code -1} when the two lists are completely identical.
+     * differ in gameplay payload (ignoring display-only {@code unitTags}), or {@code -1} when
+     * the two lists are gameplay-identical.
      */
     public static int findEarliestDiffTick(List<TasCommand> prevSorted, List<TasCommand> nextSorted) {
         int prevSize = prevSorted != null ? prevSorted.size() : 0;
@@ -214,8 +239,11 @@ public final class TasMovie {
         for (int i = 0; i < minSize; i++) {
             TasCommand a = prevSorted.get(i);
             TasCommand b = nextSorted.get(i);
-            if (!a.equals(b)) {
-                return Math.min(a.tick, b.tick);
+            boolean same = (a == null) ? (b == null) : a.equalsGameplay(b);
+            if (!same) {
+                int tickA = a != null ? a.tick : Integer.MAX_VALUE;
+                int tickB = b != null ? b.tick : Integer.MAX_VALUE;
+                return Math.min(tickA, tickB);
             }
         }
         if (prevSize == nextSize) {
@@ -248,12 +276,21 @@ public final class TasMovie {
     }
 
     public synchronized void registerUnit(UnitMetadata meta) {
+        if (registerUnitInternal(meta)) {
+            revision++;
+        }
+    }
+
+    private boolean registerUnitInternal(UnitMetadata meta) {
         if (meta == null) {
-            return;
+            return false;
         }
-        if (!unitRegistry.containsKey(Long.valueOf(meta.unitId))) {
-            unitRegistry.put(Long.valueOf(meta.unitId), meta);
+        Long key = Long.valueOf(meta.unitId);
+        if (!unitRegistry.containsKey(key)) {
+            unitRegistry.put(key, meta);
+            return true;
         }
+        return false;
     }
 
     public synchronized UnitMetadata getUnitMetadata(long unitId) {
@@ -279,6 +316,7 @@ public final class TasMovie {
     /** Clears all symbolic unit metadata entries from this movie's unit registry. */
     public synchronized void clearUnitRegistry() {
         unitRegistry.clear();
+        revision++;
     }
 
     /** Removes unit metadata entries first seen strictly after {@code tick} (preserving Tick-0 units when {@code tick == 0}). */
@@ -289,6 +327,7 @@ public final class TasMovie {
                 it.remove();
             }
         }
+        revision++;
     }
 
     /** Replaces the movie's symbolic unit metadata registry with {@code newUnits}. */
@@ -296,14 +335,16 @@ public final class TasMovie {
         unitRegistry.clear();
         if (newUnits != null) {
             for (int i = 0; i < newUnits.size(); i++) {
-                registerUnit(newUnits.get(i));
+                registerUnitInternal(newUnits.get(i));
             }
         }
+        revision++;
     }
 
     public synchronized void putCheckpoint(int tick, String combinedSha256) {
         if (tick >= 0 && combinedSha256 != null && !combinedSha256.isEmpty()) {
             checkpoints.put(Integer.valueOf(tick), combinedSha256);
+            revision++;
         }
     }
 
@@ -314,6 +355,7 @@ public final class TasMovie {
     /** Clears all SHA-256 verification checkpoints from this movie. */
     public synchronized void clearCheckpoints() {
         checkpoints.clear();
+        revision++;
     }
 
     public synchronized void replaceCheckpoints(Map<Integer, String> newCheckpoints) {
@@ -326,10 +368,13 @@ public final class TasMovie {
                 }
             }
         }
+        revision++;
     }
 
-    public int incrementRerecordCount() {
-        return header.incrementRerecordCount();
+    public synchronized int incrementRerecordCount() {
+        int rr = header.incrementRerecordCount();
+        revision++;
+        return rr;
     }
 
     private void recountCommands() {

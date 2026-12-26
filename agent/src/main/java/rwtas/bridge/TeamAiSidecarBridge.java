@@ -21,34 +21,37 @@ final class TeamAiSidecarBridge {
     }
 
     static void clearAllTeamSlots() {
-        if (!RwHandles.initialized || RwHandles.teamClearAllMethod == null) {
+        if (!SidecarHandles.isReady() || SidecarHandles.teamClearAllMethod == null) {
             return;
         }
         try {
-            RwHandles.teamClearAllMethod.invoke(null);
+            SidecarHandles.teamClearAllMethod.invoke(null);
         } catch (Throwable t) {
             TasLogger.error("Failed to clear stale team slots", t);
         }
     }
 
     static void syncTeamUnitCaps() {
-        if (!RwHandles.initialized || RwHandles.teamSyncUnitCapsMethod == null) {
+        if (!SidecarHandles.isReady() || SidecarHandles.teamSyncUnitCapsMethod == null) {
             return;
         }
         try {
-            RwHandles.teamSyncUnitCapsMethod.invoke(null);
+            SidecarHandles.teamSyncUnitCapsMethod.invoke(null);
         } catch (Throwable t) {
             TasLogger.error("Failed to sync Tick-0 team unit caps", t);
         }
     }
 
     static void syncUnlockedAiDifficulty(Object engine) {
+        if (!CoreHandles.isReady() || !SidecarHandles.isReady() || engine == null) {
+            return;
+        }
         try {
-            Object settings = RwHandles.settingsField.get(engine);
+            Object settings = CoreHandles.settingsField.get(engine);
             if (settings == null) {
                 return;
             }
-            int globalDiff = RwHandles.settingsAiDifficultyField.getInt(settings);
+            int globalDiff = CoreHandles.settingsAiDifficultyField.getInt(settings);
             syncUnlockedAiDifficulty(engine, globalDiff);
         } catch (Throwable t) {
             TasLogger.error("Failed to sync AI difficulty across teams", t);
@@ -56,19 +59,19 @@ final class TeamAiSidecarBridge {
     }
 
     static void syncUnlockedAiDifficulty(Object engine, int defaultDifficulty) {
-        if (!RwHandles.initialized || engine == null) {
+        if (!CoreHandles.isReady() || !SidecarHandles.isReady() || !CommandHandles.isReady() || engine == null) {
             return;
         }
         try {
-            int maxSlots = RwHandles.teamMaxSlotsField.getInt(null);
+            int maxSlots = CoreHandles.teamMaxSlotsField.getInt(null);
             for (int i = 0; i < maxSlots; i++) {
-                Object team = RwHandles.teamGetByIdMethod.invoke(null, i);
+                Object team = CoreHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(i));
                 if (team != null
-                        && RwHandles.teamIsAiField.getBoolean(team)
-                        && !RwHandles.teamAiDiffLockedField.getBoolean(team)) {
-                    Object override = RwHandles.teamAiDiffOverrideField.get(team);
+                        && CommandHandles.teamIsAiField.getBoolean(team)
+                        && !SidecarHandles.teamAiDiffLockedField.getBoolean(team)) {
+                    Object override = SidecarHandles.teamAiDiffOverrideField.get(team);
                     int target = (override instanceof Integer) ? ((Integer) override).intValue() : defaultDifficulty;
-                    RwHandles.teamAiDifficultyField.setInt(team, target);
+                    SidecarHandles.teamAiDifficultyField.setInt(team, target);
                 }
             }
         } catch (Throwable t) {
@@ -78,11 +81,15 @@ final class TeamAiSidecarBridge {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     static void canonicalizeAiUnitMixList(List<?> list) {
-        if (!RwHandles.initialized || list == null || list.size() <= 1 || RwHandles.aiUnitMixEntryClass == null) {
+        if (!SidecarHandles.isReady()
+                || !CommandHandles.isReady()
+                || list == null
+                || list.size() <= 1
+                || SidecarHandles.aiUnitMixEntryClass == null) {
             return;
         }
         Object first = list.get(0);
-        if (first == null || !RwHandles.aiUnitMixEntryClass.isInstance(first)) {
+        if (first == null || !SidecarHandles.aiUnitMixEntryClass.isInstance(first)) {
             return;
         }
         try {
@@ -102,11 +109,11 @@ final class TeamAiSidecarBridge {
             return "";
         }
         try {
-            Object ut = RwHandles.aiMixEntryUnitTypeField.get(entry);
+            Object ut = SidecarHandles.aiMixEntryUnitTypeField.get(entry);
             if (ut == null) {
                 return "";
             }
-            Object id = RwHandles.unitTypeIdMethod.invoke(ut);
+            Object id = CommandHandles.unitTypeIdMethod.invoke(ut);
             return id != null ? id.toString() : "";
         } catch (Throwable t) {
             return "";
@@ -118,31 +125,31 @@ final class TeamAiSidecarBridge {
     }
 
     static SavestateSidecar.TeamSnapshot[] captureTeamSnapshots() throws Throwable {
-        int maxSlots = RwHandles.teamMaxSlotsField.getInt(null);
+        int maxSlots = CoreHandles.teamMaxSlotsField.getInt(null);
         List<SavestateSidecar.TeamSnapshot> list = new ArrayList<SavestateSidecar.TeamSnapshot>();
         for (int i = 0; i < maxSlots; i++) {
-            Object team = RwHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(i));
+            Object team = CoreHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(i));
             if (team == null) {
                 continue;
             }
-            SavestateSidecar.AiTeamSnapshot aiState = RwHandles.aiControllerClass.isInstance(team)
+            SavestateSidecar.AiTeamSnapshot aiState = SidecarHandles.aiControllerClass.isInstance(team)
                     ? captureAiTeamSnapshot(team)
                     : null;
-            Object statsCache = RwHandles.teamStatsCacheField.get(team);
-            int cachedCap = statsCache != null ? RwHandles.teamStatsUnitCapField.getInt(statsCache) : -1;
-            int cachedCnt = statsCache != null ? RwHandles.teamStatsUnitCountField.getInt(statsCache) : -1;
+            Object statsCache = SidecarHandles.teamStatsCacheField.get(team);
+            int cachedCap = statsCache != null ? SidecarHandles.teamStatsUnitCapField.getInt(statsCache) : -1;
+            int cachedCnt = statsCache != null ? SidecarHandles.teamStatsUnitCountField.getInt(statsCache) : -1;
             list.add(new SavestateSidecar.TeamSnapshot(
                     i,
-                    RwHandles.teamCreditsField.getDouble(team),
-                    RwHandles.teamCreditsPrevField.getDouble(team),
-                    RwHandles.teamCreditsChangeField.getInt(team),
-                    RwHandles.teamLastPingTimeField.getLong(team),
-                    RwHandles.teamResourceTimerField.getFloat(team),
-                    RwHandles.teamDefeatStartMsField.getInt(team),
-                    RwHandles.teamStatsDirtyField.getBoolean(team),
-                    RwHandles.teamHasHadUnitsField.getBoolean(team),
-                    RwHandles.teamHasHadCcField.getBoolean(team),
-                    RwHandles.teamPeakUnitsField.getInt(team),
+                    SidecarHandles.teamCreditsField.getDouble(team),
+                    SidecarHandles.teamCreditsPrevField.getDouble(team),
+                    SidecarHandles.teamCreditsChangeField.getInt(team),
+                    SidecarHandles.teamLastPingTimeField.getLong(team),
+                    SidecarHandles.teamResourceTimerField.getFloat(team),
+                    SidecarHandles.teamDefeatStartMsField.getInt(team),
+                    SidecarHandles.teamStatsDirtyField.getBoolean(team),
+                    SidecarHandles.teamHasHadUnitsField.getBoolean(team),
+                    SidecarHandles.teamHasHadCcField.getBoolean(team),
+                    SidecarHandles.teamPeakUnitsField.getInt(team),
                     cachedCap,
                     cachedCnt,
                     aiState));
@@ -151,8 +158,8 @@ final class TeamAiSidecarBridge {
     }
 
     private static SavestateSidecar.AiTeamSnapshot captureAiTeamSnapshot(Object aiTeam) throws Throwable {
-        Object borderUnit = RwHandles.aiDamagingBorderField.get(aiTeam);
-        long damagingBorderId = borderUnit != null ? RwHandles.gameObjectIdField.getLong(borderUnit) : -1L;
+        Object borderUnit = SidecarHandles.aiDamagingBorderField.get(aiTeam);
+        long damagingBorderId = borderUnit != null ? CommandHandles.gameObjectIdField.getLong(borderUnit) : -1L;
 
         List<SavestateSidecar.AiBaseZoneSnapshot> baseZones = new ArrayList<SavestateSidecar.AiBaseZoneSnapshot>();
         List<SavestateSidecar.AiAttackGroupSnapshot> attackGroups =
@@ -160,37 +167,37 @@ final class TeamAiSidecarBridge {
         List<SavestateSidecar.AiTransportGroupSnapshot> transportGroups =
                 new ArrayList<SavestateSidecar.AiTransportGroupSnapshot>();
 
-        Object zonesObj = RwHandles.aiZonesQueueField.get(aiTeam);
+        Object zonesObj = SidecarHandles.aiZonesQueueField.get(aiTeam);
         if (zonesObj instanceof Collection) {
             for (Object zone : (Collection<?>) zonesObj) {
                 if (zone == null) {
                     continue;
                 }
-                int zoneId = RwHandles.aiZoneIdField.getInt(zone);
-                boolean removed = RwHandles.aiZoneRemovedField.getBoolean(zone);
-                if (RwHandles.aiBaseZoneClass.isInstance(zone)) {
+                int zoneId = SidecarHandles.aiZoneIdField.getInt(zone);
+                boolean removed = SidecarHandles.aiZoneRemovedField.getBoolean(zone);
+                if (SidecarHandles.aiBaseZoneClass.isInstance(zone)) {
                     baseZones.add(captureBaseZoneSnapshot(zone, zoneId, removed));
-                } else if (RwHandles.aiAttackGroupClass.isInstance(zone)) {
+                } else if (SidecarHandles.aiAttackGroupClass.isInstance(zone)) {
                     attackGroups.add(captureAttackGroupSnapshot(zone, zoneId, removed));
-                } else if (RwHandles.aiTransportGroupClass.isInstance(zone)) {
+                } else if (SidecarHandles.aiTransportGroupClass.isInstance(zone)) {
                     transportGroups.add(captureTransportGroupSnapshot(zone, zoneId, removed));
                 }
             }
         }
 
         return new SavestateSidecar.AiTeamSnapshot(
-                RwHandles.aiBaseAccumField.getFloat(aiTeam),
-                RwHandles.aiBaseElapsedField.getFloat(aiTeam),
-                RwHandles.aiStratCooldownField.getFloat(aiTeam),
-                RwHandles.aiStratElapsedField.getFloat(aiTeam),
-                RwHandles.aiDefeatedField.getBoolean(aiTeam),
-                RwHandles.aiDefenseCountField.getInt(aiTeam),
-                RwHandles.aiWaterCountField.getInt(aiTeam),
-                RwHandles.aiFirstRunDelayedField.getBoolean(aiTeam),
-                RwHandles.aiFirstRunPoolsField.getBoolean(aiTeam),
+                SidecarHandles.aiBaseAccumField.getFloat(aiTeam),
+                SidecarHandles.aiBaseElapsedField.getFloat(aiTeam),
+                SidecarHandles.aiStratCooldownField.getFloat(aiTeam),
+                SidecarHandles.aiStratElapsedField.getFloat(aiTeam),
+                SidecarHandles.aiDefeatedField.getBoolean(aiTeam),
+                SidecarHandles.aiDefenseCountField.getInt(aiTeam),
+                SidecarHandles.aiWaterCountField.getInt(aiTeam),
+                SidecarHandles.aiFirstRunDelayedField.getBoolean(aiTeam),
+                SidecarHandles.aiFirstRunPoolsField.getBoolean(aiTeam),
                 damagingBorderId,
-                RwHandles.aiCachedDifficultyField.getInt(aiTeam),
-                RwHandles.aiStartDelayField.getFloat(aiTeam),
+                SidecarHandles.aiCachedDifficultyField.getInt(aiTeam),
+                SidecarHandles.aiStartDelayField.getFloat(aiTeam),
                 baseZones.toArray(new SavestateSidecar.AiBaseZoneSnapshot[baseZones.size()]),
                 attackGroups.toArray(new SavestateSidecar.AiAttackGroupSnapshot[attackGroups.size()]),
                 transportGroups.toArray(new SavestateSidecar.AiTransportGroupSnapshot[transportGroups.size()]));
@@ -201,71 +208,71 @@ final class TeamAiSidecarBridge {
         return new SavestateSidecar.AiBaseZoneSnapshot(
                 zoneId,
                 removed,
-                RwHandles.aiBaseAccumDeltaField.getFloat(zone),
-                RwHandles.aiBaseUnderAttackField.getBoolean(zone),
-                RwHandles.aiBaseUnderAttackRawField.getBoolean(zone),
-                RwHandles.aiBaseAttackTimerField.getFloat(zone),
-                RwHandles.aiBaseYField.getInt(zone),
-                RwHandles.aiBaseCField.getInt(zone),
-                RwHandles.aiBaseDField.getInt(zone),
-                RwHandles.aiBaseFField.getInt(zone),
-                RwHandles.aiBaseGField.getInt(zone),
-                RwHandles.aiBaseHField.getBoolean(zone),
-                RwHandles.aiBaseIField.getInt(zone),
-                RwHandles.aiBaseJField.getInt(zone),
-                RwHandles.aiBaseKField.getInt(zone),
-                RwHandles.aiBaseLField.getInt(zone),
-                RwHandles.aiBaseMField.getBoolean(zone));
+                SidecarHandles.aiBaseAccumDeltaField.getFloat(zone),
+                SidecarHandles.aiBaseUnderAttackField.getBoolean(zone),
+                SidecarHandles.aiBaseUnderAttackRawField.getBoolean(zone),
+                SidecarHandles.aiBaseAttackTimerField.getFloat(zone),
+                SidecarHandles.aiBaseYField.getInt(zone),
+                SidecarHandles.aiBaseCField.getInt(zone),
+                SidecarHandles.aiBaseDField.getInt(zone),
+                SidecarHandles.aiBaseFField.getInt(zone),
+                SidecarHandles.aiBaseGField.getInt(zone),
+                SidecarHandles.aiBaseHField.getBoolean(zone),
+                SidecarHandles.aiBaseIField.getInt(zone),
+                SidecarHandles.aiBaseJField.getInt(zone),
+                SidecarHandles.aiBaseKField.getInt(zone),
+                SidecarHandles.aiBaseLField.getInt(zone),
+                SidecarHandles.aiBaseMField.getBoolean(zone));
     }
 
     private static SavestateSidecar.AiAttackGroupSnapshot captureAttackGroupSnapshot(
             Object zone, int zoneId, boolean removed) throws Throwable {
-        Object linkedBase = RwHandles.aiAtkBaseZoneField.get(zone);
-        int linkedBaseId = linkedBase != null ? RwHandles.aiZoneIdField.getInt(linkedBase) : -1;
-        Object targetUnit = RwHandles.aiAtkTargetUnitField.get(zone);
-        long targetUnitId = targetUnit != null ? RwHandles.gameObjectIdField.getLong(targetUnit) : -1L;
-        Object lastAttacker = RwHandles.aiAtkLastAttackerField.get(zone);
-        long lastAttackerId = lastAttacker != null ? RwHandles.gameObjectIdField.getLong(lastAttacker) : -1L;
-        Object moveType = RwHandles.aiAtkMoveTypeField.get(zone);
+        Object linkedBase = SidecarHandles.aiAtkBaseZoneField.get(zone);
+        int linkedBaseId = linkedBase != null ? SidecarHandles.aiZoneIdField.getInt(linkedBase) : -1;
+        Object targetUnit = SidecarHandles.aiAtkTargetUnitField.get(zone);
+        long targetUnitId = targetUnit != null ? CommandHandles.gameObjectIdField.getLong(targetUnit) : -1L;
+        Object lastAttacker = SidecarHandles.aiAtkLastAttackerField.get(zone);
+        long lastAttackerId = lastAttacker != null ? CommandHandles.gameObjectIdField.getLong(lastAttacker) : -1L;
+        Object moveType = SidecarHandles.aiAtkMoveTypeField.get(zone);
         int moveTypeOrd = (moveType instanceof Enum) ? ((Enum<?>) moveType).ordinal() : -1;
         return new SavestateSidecar.AiAttackGroupSnapshot(
                 zoneId,
                 removed,
                 linkedBaseId,
-                RwHandles.aiAtkWaitTimerField.getFloat(zone),
-                RwHandles.aiAtkMField.getFloat(zone),
-                RwHandles.aiAtkPatrolTimerField.getFloat(zone),
-                RwHandles.aiAtkDefendTimerField.getFloat(zone),
-                RwHandles.aiAtkStagingField.getBoolean(zone),
-                RwHandles.aiAtkStageReadyField.getBoolean(zone),
-                RwHandles.aiAtkStagePollField.getFloat(zone),
-                RwHandles.aiAtkStageElapsedField.getFloat(zone),
-                RwHandles.aiAtkAttackingField.getBoolean(zone),
+                SidecarHandles.aiAtkWaitTimerField.getFloat(zone),
+                SidecarHandles.aiAtkMField.getFloat(zone),
+                SidecarHandles.aiAtkPatrolTimerField.getFloat(zone),
+                SidecarHandles.aiAtkDefendTimerField.getFloat(zone),
+                SidecarHandles.aiAtkStagingField.getBoolean(zone),
+                SidecarHandles.aiAtkStageReadyField.getBoolean(zone),
+                SidecarHandles.aiAtkStagePollField.getFloat(zone),
+                SidecarHandles.aiAtkStageElapsedField.getFloat(zone),
+                SidecarHandles.aiAtkAttackingField.getBoolean(zone),
                 targetUnitId,
-                RwHandles.aiAtkAgeField.getFloat(zone),
-                RwHandles.aiAtkRecruitCooldownField.getFloat(zone),
-                RwHandles.aiAtkOrderCooldownField.getFloat(zone),
-                RwHandles.aiAtkLastDmgMsField.getInt(zone),
+                SidecarHandles.aiAtkAgeField.getFloat(zone),
+                SidecarHandles.aiAtkRecruitCooldownField.getFloat(zone),
+                SidecarHandles.aiAtkOrderCooldownField.getFloat(zone),
+                SidecarHandles.aiAtkLastDmgMsField.getInt(zone),
                 lastAttackerId,
                 moveTypeOrd);
     }
 
     private static SavestateSidecar.AiTransportGroupSnapshot captureTransportGroupSnapshot(
             Object zone, int zoneId, boolean removed) throws Throwable {
-        Object linkedBase = RwHandles.aiTransBaseZoneField.get(zone);
-        int linkedBaseId = linkedBase != null ? RwHandles.aiZoneIdField.getInt(linkedBase) : -1;
+        Object linkedBase = SidecarHandles.aiTransBaseZoneField.get(zone);
+        int linkedBaseId = linkedBase != null ? SidecarHandles.aiZoneIdField.getInt(linkedBase) : -1;
         return new SavestateSidecar.AiTransportGroupSnapshot(
                 zoneId,
                 removed,
                 linkedBaseId,
-                RwHandles.aiTransEField.getFloat(zone),
-                RwHandles.aiTransFField.getFloat(zone),
-                RwHandles.aiTransGField.getFloat(zone),
-                RwHandles.aiTransHField.getFloat(zone),
-                RwHandles.aiTransIField.getFloat(zone),
-                RwHandles.aiTransJField.getFloat(zone),
-                RwHandles.aiTransKField.getFloat(zone),
-                RwHandles.aiTransDesiredCountField.getInt(zone));
+                SidecarHandles.aiTransEField.getFloat(zone),
+                SidecarHandles.aiTransFField.getFloat(zone),
+                SidecarHandles.aiTransGField.getFloat(zone),
+                SidecarHandles.aiTransHField.getFloat(zone),
+                SidecarHandles.aiTransIField.getFloat(zone),
+                SidecarHandles.aiTransJField.getFloat(zone),
+                SidecarHandles.aiTransKField.getFloat(zone),
+                SidecarHandles.aiTransDesiredCountField.getInt(zone));
     }
 
     static void restoreTeamSnapshots(
@@ -278,30 +285,31 @@ final class TeamAiSidecarBridge {
             return;
         }
         for (SavestateSidecar.TeamSnapshot snap : teams) {
-            Object team = RwHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(snap.teamId));
+            Object team = CoreHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(snap.teamId));
             if (team == null) {
                 continue;
             }
-            RwHandles.teamCreditsField.setDouble(team, snap.exactCredits);
-            RwHandles.teamCreditsPrevField.setDouble(team, snap.creditsPrev);
-            RwHandles.teamCreditsChangeField.setInt(team, snap.creditsChange);
-            RwHandles.teamLastPingTimeField.setLong(team, snap.lastPingTime);
-            RwHandles.teamResourceTimerField.setFloat(team, snap.resourceTimer);
-            RwHandles.teamDefeatStartMsField.setInt(team, snap.defeatStartMs);
-            RwHandles.teamStatsDirtyField.setBoolean(team, snap.statsDirty);
-            Object statsCache = RwHandles.teamStatsCacheField.get(team);
+            SidecarHandles.teamCreditsField.setDouble(team, snap.exactCredits);
+            SidecarHandles.teamCreditsPrevField.setDouble(team, snap.creditsPrev);
+            SidecarHandles.teamCreditsChangeField.setInt(team, snap.creditsChange);
+            SidecarHandles.teamLastPingTimeField.setLong(team, snap.lastPingTime);
+            SidecarHandles.teamResourceTimerField.setFloat(team, snap.resourceTimer);
+            SidecarHandles.teamDefeatStartMsField.setInt(team, snap.defeatStartMs);
+            SidecarHandles.teamStatsDirtyField.setBoolean(team, snap.statsDirty);
+            Object statsCache = SidecarHandles.teamStatsCacheField.get(team);
             if (statsCache != null && snap.cachedUnitCap >= 0) {
-                RwHandles.teamStatsUnitCapField.setInt(statsCache, snap.cachedUnitCap);
+                SidecarHandles.teamStatsUnitCapField.setInt(statsCache, snap.cachedUnitCap);
             }
             if (statsCache != null && snap.cachedUnitCount >= 0) {
-                RwHandles.teamStatsUnitCountField.setInt(statsCache, snap.cachedUnitCount);
+                SidecarHandles.teamStatsUnitCountField.setInt(statsCache, snap.cachedUnitCount);
             }
-            RwHandles.teamHasHadUnitsField.setBoolean(team, snap.hasEverHadUnits);
-            RwHandles.teamHasHadCcField.setBoolean(team, snap.hasEverHadCommandCenter);
-            RwHandles.teamPeakUnitsField.setInt(team, snap.peakUnitCount);
+            SidecarHandles.teamHasHadUnitsField.setBoolean(team, snap.hasEverHadUnits);
+            SidecarHandles.teamHasHadCcField.setBoolean(team, snap.hasEverHadCommandCenter);
+            SidecarHandles.teamPeakUnitsField.setInt(team, snap.peakUnitCount);
 
-            if (snap.aiState != null && RwHandles.aiControllerClass.isInstance(team)) {
-                restoreAiTeamSnapshot(team, snap.teamId, snap.aiState, objectsById, baseZonesByKey, restoredBaseZones);
+            if (snap.aiState != null && SidecarHandles.aiControllerClass.isInstance(team)) {
+                restoreAiTeamSnapshot(
+                        team, snap.teamId, snap.aiState, objectsById, baseZonesByKey, restoredBaseZones);
                 restoredAiTeams.add(team);
             }
         }
@@ -314,23 +322,23 @@ final class TeamAiSidecarBridge {
             Map<Long, Object> objectsById,
             Map<Long, Object> baseZonesByKey,
             List<Object> restoredBaseZones) throws Throwable {
-        RwHandles.aiBaseAccumField.setFloat(aiTeam, ai.baseAccum);
-        RwHandles.aiBaseElapsedField.setFloat(aiTeam, ai.baseElapsed);
-        RwHandles.aiStratCooldownField.setFloat(aiTeam, ai.stratCooldown);
-        RwHandles.aiStratElapsedField.setFloat(aiTeam, ai.stratElapsed);
-        RwHandles.aiDefeatedField.setBoolean(aiTeam, ai.defeated);
-        RwHandles.aiDefenseCountField.setInt(aiTeam, ai.defenseCount);
-        RwHandles.aiWaterCountField.setInt(aiTeam, ai.waterCount);
-        RwHandles.aiFirstRunDelayedField.setBoolean(aiTeam, ai.firstRunDelayed);
-        RwHandles.aiFirstRunPoolsField.setBoolean(aiTeam, ai.firstRunPools);
+        SidecarHandles.aiBaseAccumField.setFloat(aiTeam, ai.baseAccum);
+        SidecarHandles.aiBaseElapsedField.setFloat(aiTeam, ai.baseElapsed);
+        SidecarHandles.aiStratCooldownField.setFloat(aiTeam, ai.stratCooldown);
+        SidecarHandles.aiStratElapsedField.setFloat(aiTeam, ai.stratElapsed);
+        SidecarHandles.aiDefeatedField.setBoolean(aiTeam, ai.defeated);
+        SidecarHandles.aiDefenseCountField.setInt(aiTeam, ai.defenseCount);
+        SidecarHandles.aiWaterCountField.setInt(aiTeam, ai.waterCount);
+        SidecarHandles.aiFirstRunDelayedField.setBoolean(aiTeam, ai.firstRunDelayed);
+        SidecarHandles.aiFirstRunPoolsField.setBoolean(aiTeam, ai.firstRunPools);
         Object borderUnit = ai.damagingBorderUnitId >= 0L
                 ? objectsById.get(Long.valueOf(ai.damagingBorderUnitId))
                 : null;
-        if (borderUnit == null || RwHandles.aiDamagingBorderField.getType().isInstance(borderUnit)) {
-            RwHandles.aiDamagingBorderField.set(aiTeam, borderUnit);
+        if (borderUnit == null || SidecarHandles.aiDamagingBorderField.getType().isInstance(borderUnit)) {
+            SidecarHandles.aiDamagingBorderField.set(aiTeam, borderUnit);
         }
-        RwHandles.aiCachedDifficultyField.setInt(aiTeam, ai.cachedDifficulty);
-        RwHandles.aiStartDelayField.setFloat(aiTeam, ai.startDelay);
+        SidecarHandles.aiCachedDifficultyField.setInt(aiTeam, ai.cachedDifficulty);
+        SidecarHandles.aiStartDelayField.setFloat(aiTeam, ai.startDelay);
 
         Map<Integer, Object> zoneById = indexAiZones(aiTeam, teamId, baseZonesByKey);
         restoreBaseZones(ai.baseZones, zoneById, restoredBaseZones);
@@ -341,13 +349,13 @@ final class TeamAiSidecarBridge {
     private static Map<Integer, Object> indexAiZones(
             Object aiTeam, int teamId, Map<Long, Object> baseZonesByKey) throws Throwable {
         Map<Integer, Object> zoneById = new HashMap<Integer, Object>();
-        Object zonesObj = RwHandles.aiZonesQueueField.get(aiTeam);
+        Object zonesObj = SidecarHandles.aiZonesQueueField.get(aiTeam);
         if (zonesObj instanceof Collection) {
             for (Object zone : (Collection<?>) zonesObj) {
                 if (zone != null) {
-                    int zId = RwHandles.aiZoneIdField.getInt(zone);
+                    int zId = SidecarHandles.aiZoneIdField.getInt(zone);
                     zoneById.put(Integer.valueOf(zId), zone);
-                    if (RwHandles.aiBaseZoneClass.isInstance(zone)) {
+                    if (SidecarHandles.aiBaseZoneClass.isInstance(zone)) {
                         baseZonesByKey.put(Long.valueOf(makeBaseZoneKey(teamId, zId)), zone);
                     }
                 }
@@ -362,25 +370,25 @@ final class TeamAiSidecarBridge {
             List<Object> restoredBaseZones) throws Throwable {
         for (SavestateSidecar.AiBaseZoneSnapshot bz : baseZones) {
             Object zone = zoneById.get(Integer.valueOf(bz.zoneId));
-            if (zone == null || !RwHandles.aiBaseZoneClass.isInstance(zone)) {
+            if (zone == null || !SidecarHandles.aiBaseZoneClass.isInstance(zone)) {
                 continue;
             }
-            RwHandles.aiZoneRemovedField.setBoolean(zone, bz.removed);
-            RwHandles.aiBaseAccumDeltaField.setFloat(zone, bz.accumDelta);
-            RwHandles.aiBaseUnderAttackField.setBoolean(zone, bz.underAttack);
-            RwHandles.aiBaseUnderAttackRawField.setBoolean(zone, bz.underAttackRaw);
-            RwHandles.aiBaseAttackTimerField.setFloat(zone, bz.attackTimer);
-            RwHandles.aiBaseYField.setInt(zone, bz.statY);
-            RwHandles.aiBaseCField.setInt(zone, bz.buildAttempts);
-            RwHandles.aiBaseDField.setInt(zone, bz.buildFailures);
-            RwHandles.aiBaseFField.setInt(zone, bz.emptyPlanCount);
-            RwHandles.aiBaseGField.setInt(zone, bz.statG);
-            RwHandles.aiBaseHField.setBoolean(zone, bz.needBuilder);
-            RwHandles.aiBaseIField.setInt(zone, bz.buildingCount);
-            RwHandles.aiBaseJField.setInt(zone, bz.builderCount);
-            RwHandles.aiBaseKField.setInt(zone, bz.idleBuilderCount);
-            RwHandles.aiBaseLField.setInt(zone, bz.reclaimUnitCount);
-            RwHandles.aiBaseMField.setBoolean(zone, bz.hasReclaimables);
+            SidecarHandles.aiZoneRemovedField.setBoolean(zone, bz.removed);
+            SidecarHandles.aiBaseAccumDeltaField.setFloat(zone, bz.accumDelta);
+            SidecarHandles.aiBaseUnderAttackField.setBoolean(zone, bz.underAttack);
+            SidecarHandles.aiBaseUnderAttackRawField.setBoolean(zone, bz.underAttackRaw);
+            SidecarHandles.aiBaseAttackTimerField.setFloat(zone, bz.attackTimer);
+            SidecarHandles.aiBaseYField.setInt(zone, bz.statY);
+            SidecarHandles.aiBaseCField.setInt(zone, bz.buildAttempts);
+            SidecarHandles.aiBaseDField.setInt(zone, bz.buildFailures);
+            SidecarHandles.aiBaseFField.setInt(zone, bz.emptyPlanCount);
+            SidecarHandles.aiBaseGField.setInt(zone, bz.statG);
+            SidecarHandles.aiBaseHField.setBoolean(zone, bz.needBuilder);
+            SidecarHandles.aiBaseIField.setInt(zone, bz.buildingCount);
+            SidecarHandles.aiBaseJField.setInt(zone, bz.builderCount);
+            SidecarHandles.aiBaseKField.setInt(zone, bz.idleBuilderCount);
+            SidecarHandles.aiBaseLField.setInt(zone, bz.reclaimUnitCount);
+            SidecarHandles.aiBaseMField.setBoolean(zone, bz.hasReclaimables);
             restoredBaseZones.add(zone);
         }
     }
@@ -391,40 +399,47 @@ final class TeamAiSidecarBridge {
             Map<Long, Object> objectsById) throws Throwable {
         for (SavestateSidecar.AiAttackGroupSnapshot ag : attackGroups) {
             Object zone = zoneById.get(Integer.valueOf(ag.zoneId));
-            if (zone == null || !RwHandles.aiAttackGroupClass.isInstance(zone)) {
+            if (zone == null || !SidecarHandles.aiAttackGroupClass.isInstance(zone)) {
                 continue;
             }
-            RwHandles.aiZoneRemovedField.setBoolean(zone, ag.removed);
+            SidecarHandles.aiZoneRemovedField.setBoolean(zone, ag.removed);
             Object linkedBase = ag.baseZoneId >= 0 ? zoneById.get(Integer.valueOf(ag.baseZoneId)) : null;
-            RwHandles.aiAtkBaseZoneField.set(
-                    zone, (linkedBase != null && RwHandles.aiBaseZoneClass.isInstance(linkedBase)) ? linkedBase : null);
-            RwHandles.aiAtkWaitTimerField.setFloat(zone, ag.waitTimer);
-            RwHandles.aiAtkMField.setFloat(zone, ag.timerM);
-            RwHandles.aiAtkPatrolTimerField.setFloat(zone, ag.patrolTimer);
-            RwHandles.aiAtkDefendTimerField.setFloat(zone, ag.defendTimer);
-            RwHandles.aiAtkStagingField.setBoolean(zone, ag.staging);
-            RwHandles.aiAtkStageReadyField.setBoolean(zone, ag.stageReady);
-            RwHandles.aiAtkStagePollField.setFloat(zone, ag.stagePollTimer);
-            RwHandles.aiAtkStageElapsedField.setFloat(zone, ag.stageElapsed);
-            RwHandles.aiAtkAttackingField.setBoolean(zone, ag.attacking);
+            SidecarHandles.aiAtkBaseZoneField.set(
+                    zone,
+                    (linkedBase != null && SidecarHandles.aiBaseZoneClass.isInstance(linkedBase))
+                            ? linkedBase
+                            : null);
+            SidecarHandles.aiAtkWaitTimerField.setFloat(zone, ag.waitTimer);
+            SidecarHandles.aiAtkMField.setFloat(zone, ag.timerM);
+            SidecarHandles.aiAtkPatrolTimerField.setFloat(zone, ag.patrolTimer);
+            SidecarHandles.aiAtkDefendTimerField.setFloat(zone, ag.defendTimer);
+            SidecarHandles.aiAtkStagingField.setBoolean(zone, ag.staging);
+            SidecarHandles.aiAtkStageReadyField.setBoolean(zone, ag.stageReady);
+            SidecarHandles.aiAtkStagePollField.setFloat(zone, ag.stagePollTimer);
+            SidecarHandles.aiAtkStageElapsedField.setFloat(zone, ag.stageElapsed);
+            SidecarHandles.aiAtkAttackingField.setBoolean(zone, ag.attacking);
             Object targetUnit = ag.targetUnitId >= 0L ? objectsById.get(Long.valueOf(ag.targetUnitId)) : null;
-            RwHandles.aiAtkTargetUnitField.set(
-                    zone, (targetUnit != null && RwHandles.unitClass.isInstance(targetUnit)) ? targetUnit : null);
-            RwHandles.aiAtkAgeField.setFloat(zone, ag.age);
-            RwHandles.aiAtkRecruitCooldownField.setFloat(zone, ag.recruitCooldown);
-            RwHandles.aiAtkOrderCooldownField.setFloat(zone, ag.orderCooldown);
-            RwHandles.aiAtkLastDmgMsField.setInt(zone, ag.lastDamageMs);
+            SidecarHandles.aiAtkTargetUnitField.set(
+                    zone,
+                    (targetUnit != null && CommandHandles.unitClass.isInstance(targetUnit)) ? targetUnit : null);
+            SidecarHandles.aiAtkAgeField.setFloat(zone, ag.age);
+            SidecarHandles.aiAtkRecruitCooldownField.setFloat(zone, ag.recruitCooldown);
+            SidecarHandles.aiAtkOrderCooldownField.setFloat(zone, ag.orderCooldown);
+            SidecarHandles.aiAtkLastDmgMsField.setInt(zone, ag.lastDamageMs);
             Object lastAttacker = ag.lastAttackerUnitId >= 0L
                     ? objectsById.get(Long.valueOf(ag.lastAttackerUnitId))
                     : null;
-            RwHandles.aiAtkLastAttackerField.set(
-                    zone, (lastAttacker != null && RwHandles.unitClass.isInstance(lastAttacker)) ? lastAttacker : null);
-            Object moveVal = (RwHandles.movementTypeConstants != null
+            SidecarHandles.aiAtkLastAttackerField.set(
+                    zone,
+                    (lastAttacker != null && CommandHandles.unitClass.isInstance(lastAttacker))
+                            ? lastAttacker
+                            : null);
+            Object moveVal = (SidecarHandles.movementTypeConstants != null
                     && ag.moveTypeOrdinal >= 0
-                    && ag.moveTypeOrdinal < RwHandles.movementTypeConstants.length)
-                    ? RwHandles.movementTypeConstants[ag.moveTypeOrdinal]
+                    && ag.moveTypeOrdinal < SidecarHandles.movementTypeConstants.length)
+                    ? SidecarHandles.movementTypeConstants[ag.moveTypeOrdinal]
                     : null;
-            RwHandles.aiAtkMoveTypeField.set(zone, moveVal);
+            SidecarHandles.aiAtkMoveTypeField.set(zone, moveVal);
         }
     }
 
@@ -433,52 +448,55 @@ final class TeamAiSidecarBridge {
             Map<Integer, Object> zoneById) throws Throwable {
         for (SavestateSidecar.AiTransportGroupSnapshot tg : transportGroups) {
             Object zone = zoneById.get(Integer.valueOf(tg.zoneId));
-            if (zone == null || !RwHandles.aiTransportGroupClass.isInstance(zone)) {
+            if (zone == null || !SidecarHandles.aiTransportGroupClass.isInstance(zone)) {
                 continue;
             }
-            RwHandles.aiZoneRemovedField.setBoolean(zone, tg.removed);
+            SidecarHandles.aiZoneRemovedField.setBoolean(zone, tg.removed);
             Object linkedBase = tg.baseZoneId >= 0 ? zoneById.get(Integer.valueOf(tg.baseZoneId)) : null;
-            RwHandles.aiTransBaseZoneField.set(
-                    zone, (linkedBase != null && RwHandles.aiBaseZoneClass.isInstance(linkedBase)) ? linkedBase : null);
-            RwHandles.aiTransEField.setFloat(zone, tg.timerE);
-            RwHandles.aiTransFField.setFloat(zone, tg.timerF);
-            RwHandles.aiTransGField.setFloat(zone, tg.timerG);
-            RwHandles.aiTransHField.setFloat(zone, tg.timerH);
-            RwHandles.aiTransIField.setFloat(zone, tg.timerI);
-            RwHandles.aiTransJField.setFloat(zone, tg.timerJ);
-            RwHandles.aiTransKField.setFloat(zone, tg.timerK);
-            RwHandles.aiTransDesiredCountField.setInt(zone, tg.desiredCount);
+            SidecarHandles.aiTransBaseZoneField.set(
+                    zone,
+                    (linkedBase != null && SidecarHandles.aiBaseZoneClass.isInstance(linkedBase))
+                            ? linkedBase
+                            : null);
+            SidecarHandles.aiTransEField.setFloat(zone, tg.timerE);
+            SidecarHandles.aiTransFField.setFloat(zone, tg.timerF);
+            SidecarHandles.aiTransGField.setFloat(zone, tg.timerG);
+            SidecarHandles.aiTransHField.setFloat(zone, tg.timerH);
+            SidecarHandles.aiTransIField.setFloat(zone, tg.timerI);
+            SidecarHandles.aiTransJField.setFloat(zone, tg.timerJ);
+            SidecarHandles.aiTransKField.setFloat(zone, tg.timerK);
+            SidecarHandles.aiTransDesiredCountField.setInt(zone, tg.desiredCount);
         }
     }
 
     static SavestateSidecar.UnitAiLinkSnapshot[] captureUnitAiLinks() throws Throwable {
         List<SavestateSidecar.UnitAiLinkSnapshot> list = new ArrayList<SavestateSidecar.UnitAiLinkSnapshot>();
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (allObj instanceof List) {
             List<?> allList = (List<?>) allObj;
             int n = allList.size();
             for (int i = 0; i < n; i++) {
                 Object obj = allList.get(i);
-                if (obj == null || !RwHandles.unitClass.isInstance(obj)) {
+                if (obj == null || !CommandHandles.unitClass.isInstance(obj)) {
                     continue;
                 }
-                boolean aiRegistered = RwHandles.unitAiRegisteredField.getBoolean(obj);
+                boolean aiRegistered = SidecarHandles.unitAiRegisteredField.getBoolean(obj);
                 int baseTeamId = -1;
                 int baseZoneId = -1;
                 boolean baseReachable = false;
-                if (RwHandles.orderableUnitClass.isInstance(obj)) {
-                    Object baseZone = RwHandles.unitAiBaseZoneField.get(obj);
-                    baseReachable = RwHandles.unitAiBaseReachableField.getBoolean(obj);
+                if (CommandHandles.orderableUnitClass.isInstance(obj)) {
+                    Object baseZone = SidecarHandles.unitAiBaseZoneField.get(obj);
+                    baseReachable = SidecarHandles.unitAiBaseReachableField.getBoolean(obj);
                     if (baseZone != null) {
-                        baseZoneId = RwHandles.aiZoneIdField.getInt(baseZone);
-                        Object owner = RwHandles.aiZoneOwnerField.get(baseZone);
+                        baseZoneId = SidecarHandles.aiZoneIdField.getInt(baseZone);
+                        Object owner = SidecarHandles.aiZoneOwnerField.get(baseZone);
                         if (owner != null) {
-                            baseTeamId = RwHandles.teamIdField.getInt(owner);
+                            baseTeamId = CoreHandles.teamIdField.getInt(owner);
                         }
                     }
                 }
                 if (aiRegistered || baseZoneId >= 0 || baseReachable) {
-                    long unitId = RwHandles.gameObjectIdField.getLong(obj);
+                    long unitId = CommandHandles.gameObjectIdField.getLong(obj);
                     list.add(new SavestateSidecar.UnitAiLinkSnapshot(
                             unitId, aiRegistered, baseTeamId, baseZoneId, baseReachable));
                 }
@@ -497,7 +515,7 @@ final class TeamAiSidecarBridge {
                 byUnitId.put(Long.valueOf(link.unitId), link);
             }
         }
-        Object allObj = RwHandles.gameObjectAllListField.get(null);
+        Object allObj = SidecarHandles.gameObjectAllListField.get(null);
         if (!(allObj instanceof List)) {
             return;
         }
@@ -505,27 +523,30 @@ final class TeamAiSidecarBridge {
         int n = allList.size();
         for (int i = 0; i < n; i++) {
             Object obj = allList.get(i);
-            if (obj == null || !RwHandles.unitClass.isInstance(obj)) {
+            if (obj == null || !CommandHandles.unitClass.isInstance(obj)) {
                 continue;
             }
             SavestateSidecar.UnitAiLinkSnapshot snap = byUnitId != null
-                    ? byUnitId.get(Long.valueOf(RwHandles.gameObjectIdField.getLong(obj)))
+                    ? byUnitId.get(Long.valueOf(CommandHandles.gameObjectIdField.getLong(obj)))
                     : null;
             if (snap != null) {
-                RwHandles.unitAiRegisteredField.setBoolean(obj, snap.aiRegistered);
-                if (RwHandles.orderableUnitClass.isInstance(obj)) {
+                SidecarHandles.unitAiRegisteredField.setBoolean(obj, snap.aiRegistered);
+                if (CommandHandles.orderableUnitClass.isInstance(obj)) {
                     Object baseZone = (snap.baseTeamId >= 0 && snap.baseZoneId >= 0)
                             ? baseZonesByKey.get(Long.valueOf(makeBaseZoneKey(snap.baseTeamId, snap.baseZoneId)))
                             : null;
-                    RwHandles.unitAiBaseZoneField.set(
-                            obj, (baseZone != null && RwHandles.aiBaseZoneClass.isInstance(baseZone)) ? baseZone : null);
-                    RwHandles.unitAiBaseReachableField.setBoolean(obj, snap.baseReachable);
+                    SidecarHandles.unitAiBaseZoneField.set(
+                            obj,
+                            (baseZone != null && SidecarHandles.aiBaseZoneClass.isInstance(baseZone))
+                                    ? baseZone
+                                    : null);
+                    SidecarHandles.unitAiBaseReachableField.setBoolean(obj, snap.baseReachable);
                 }
             } else {
-                RwHandles.unitAiRegisteredField.setBoolean(obj, false);
-                if (RwHandles.orderableUnitClass.isInstance(obj)) {
-                    RwHandles.unitAiBaseZoneField.set(obj, null);
-                    RwHandles.unitAiBaseReachableField.setBoolean(obj, false);
+                SidecarHandles.unitAiRegisteredField.setBoolean(obj, false);
+                if (CommandHandles.orderableUnitClass.isInstance(obj)) {
+                    SidecarHandles.unitAiBaseZoneField.set(obj, null);
+                    SidecarHandles.unitAiBaseReachableField.setBoolean(obj, false);
                 }
             }
         }

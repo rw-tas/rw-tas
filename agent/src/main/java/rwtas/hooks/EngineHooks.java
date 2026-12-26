@@ -31,91 +31,98 @@ public final class EngineHooks {
         if (!EngineBridge.ensureInitialized(gameLogic.getClass().getClassLoader())) {
             return;
         }
-        TasRuntime rt = TasRuntime.get();
-        EngineBridge.checkAndRecordEngineVersion(gameLogic, rt.getHookHealth());
-        if (EngineBridge.isMultiplayer(gameLogic)) {
-            rt.disarmForMultiplayer();
-            EngineBridge.runSingleSimulationTick(gameLogic, frameDelta);
-            return;
-        }
-        rt.clearMultiplayerLock();
-        if (!rt.getConfig().isEnabled() || !EngineBridge.isInTasEligibleMatch(gameLogic)) {
-            rt.setTasActiveInMatch(false);
-            EngineBridge.runSingleSimulationTick(gameLogic, frameDelta);
-            return;
-        }
-
-        rt.setTasActiveInMatch(true);
-        final TickController clock = rt.getTickController();
-        final float fixedDt = clock.getFixedTickDt();
-
-        if (rt.getIpcServer() != null) {
-            rt.getIpcServer().drainPendingRequests(gameLogic, rt);
-        }
-        if (rt.getSavestateManager().processPendingActions(gameLogic, rt)) {
-            return;
-        }
-        if (clock.isPaused() && rt.getMovieManager().discardManualPlayerCommandsIfPlayback(gameLogic) > 0) {
-            rt.setStatusToast("READ-ONLY PLAYBACK ([F10] -> R+W)");
-        }
-
-        int maxTicks = rt.getVerifier().beforeFrame(gameLogic, clock);
-        int svMaxTicks = rt.getSavestateVerifier().beforeFrame(gameLogic, clock, rt.getTasRng(), rt.getSavestateManager());
-        if (svMaxTicks >= 0) {
-            maxTicks = (maxTicks < 0) ? svMaxTicks : Math.min(maxTicks, svMaxTicks);
-        }
-        int mvMaxTicks = rt.getMovieVerifier().beforeFrame(gameLogic, rt);
-        if (mvMaxTicks >= 0) {
-            maxTicks = (maxTicks < 0) ? mvMaxTicks : Math.min(maxTicks, mvMaxTicks);
-        }
-        int rvMaxTicks = rt.getReplayVerifier().beforeFrame(gameLogic, rt);
-        if (rvMaxTicks >= 0) {
-            maxTicks = (maxTicks < 0) ? rvMaxTicks : Math.min(maxTicks, rvMaxTicks);
-        }
-        int seekMaxTicks = rt.getSeekController().beforeFrame(gameLogic, rt);
-        if (seekMaxTicks >= 0) {
-            maxTicks = (maxTicks < 0) ? seekMaxTicks : Math.min(maxTicks, seekMaxTicks);
-        }
-        int lintMaxTicks = rt.getMovieLinter().beforeFrame(gameLogic, rt);
-        if (lintMaxTicks >= 0) {
-            maxTicks = (maxTicks < 0) ? lintMaxTicks : Math.min(maxTicks, lintMaxTicks);
-        }
-        if (maxTicks == 0) {
-            return;
-        }
-
-        clock.runFrame(frameDelta, maxTicks, new Runnable() {
-            @Override
-            public void run() {
-                EngineBridge.enforceFixedStepInvariants(gameLogic, fixedDt);
-                EngineBridge.runSingleSimulationTick(gameLogic, fixedDt);
-                rt.getMovieManager().onAfterSimTick(gameLogic);
-                ReplayExporter.ExportSummary exportDone = rt.getReplayExporter().onAfterSimTick(gameLogic);
-                if (exportDone != null) {
-                    clock.pauseAtExactBoundary();
-                    rt.setStatusToast("EXPORTED " + exportDone.outputFile.getName()
-                            + " (T" + exportDone.endTick + ", " + exportDone.totalCommands + " cmds)");
-                }
-                boolean preserveGz = rt.getSeekController().isActive() || rt.getMovieLinter().isActive();
-                rt.getSavestateManager().onAfterSimTick(gameLogic, rt.getTasRng(), preserveGz);
-                if (rt.getUnitTrailBuffer().isEnabled()) {
-                    int afterTick = EngineBridge.getTick(gameLogic);
-                    if (rt.getUnitTrailBuffer().shouldSampleAtTick(afterTick)) {
-                        rt.getUnitTrailBuffer().recordSample(
-                                afterTick, EngineBridge.captureUnitTrailSamples(gameLogic));
-                    }
-                }
-                rt.getSeekController().onAfterSimTick(gameLogic, rt);
-                rt.getMovieLinter().onAfterSimTick(gameLogic, rt);
+        EngineBridge.beginFrameSession(gameLogic);
+        try {
+            TasRuntime rt = TasRuntime.get();
+            EngineBridge.checkAndRecordEngineVersion(gameLogic, rt.getHookHealth());
+            if (EngineBridge.isMultiplayer(gameLogic)) {
+                rt.disarmForMultiplayer();
+                EngineBridge.runSingleSimulationTick(gameLogic, frameDelta);
+                return;
             }
-        });
+            rt.clearMultiplayerLock();
+            if (!rt.getConfig().isEnabled() || !EngineBridge.isInTasEligibleMatch(gameLogic)) {
+                rt.setTasActiveInMatch(false);
+                EngineBridge.runSingleSimulationTick(gameLogic, frameDelta);
+                return;
+            }
 
-        rt.getSeekController().afterFrame(gameLogic, rt);
-        rt.getMovieLinter().afterFrame(gameLogic, rt);
-        rt.getVerifier().afterFrame(gameLogic, clock, rt.getTasRng());
-        rt.getSavestateVerifier().afterFrame(gameLogic, clock, rt.getTasRng(), rt.getSavestateManager());
-        rt.getMovieVerifier().afterFrame(gameLogic, rt);
-        rt.getReplayVerifier().afterFrame(gameLogic, rt);
+            rt.setTasActiveInMatch(true);
+            final TickController clock = rt.getTickController();
+            final float fixedDt = clock.getFixedTickDt();
+
+            if (rt.getIpcServer() != null) {
+                rt.getIpcServer().drainPendingRequests(gameLogic, rt);
+            }
+            if (rt.getSavestateManager().processPendingActions(gameLogic, rt)) {
+                return;
+            }
+            if (clock.isPaused() && rt.getMovieManager().discardManualPlayerCommandsIfPlayback(gameLogic) > 0) {
+                rt.setStatusToast("READ-ONLY PLAYBACK ([F10] -> R+W)");
+            }
+
+            int maxTicks = rt.getVerifier().beforeFrame(gameLogic, clock);
+            int svMaxTicks = rt.getSavestateVerifier().beforeFrame(
+                    gameLogic, clock, rt.getTasRng(), rt.getSavestateManager());
+            if (svMaxTicks >= 0) {
+                maxTicks = (maxTicks < 0) ? svMaxTicks : Math.min(maxTicks, svMaxTicks);
+            }
+            int mvMaxTicks = rt.getMovieVerifier().beforeFrame(gameLogic, rt);
+            if (mvMaxTicks >= 0) {
+                maxTicks = (maxTicks < 0) ? mvMaxTicks : Math.min(maxTicks, mvMaxTicks);
+            }
+            int rvMaxTicks = rt.getReplayVerifier().beforeFrame(gameLogic, rt);
+            if (rvMaxTicks >= 0) {
+                maxTicks = (maxTicks < 0) ? rvMaxTicks : Math.min(maxTicks, rvMaxTicks);
+            }
+            int seekMaxTicks = rt.getSeekController().beforeFrame(gameLogic, rt);
+            if (seekMaxTicks >= 0) {
+                maxTicks = (maxTicks < 0) ? seekMaxTicks : Math.min(maxTicks, seekMaxTicks);
+            }
+            int lintMaxTicks = rt.getMovieLinter().beforeFrame(gameLogic, rt);
+            if (lintMaxTicks >= 0) {
+                maxTicks = (maxTicks < 0) ? lintMaxTicks : Math.min(maxTicks, lintMaxTicks);
+            }
+            if (maxTicks == 0) {
+                return;
+            }
+
+            clock.runFrame(frameDelta, maxTicks, new Runnable() {
+                @Override
+                public void run() {
+                    EngineBridge.enforceFixedStepInvariants(gameLogic, fixedDt);
+                    EngineBridge.runSingleSimulationTick(gameLogic, fixedDt);
+                    rt.getMovieManager().onAfterSimTick(gameLogic);
+                    ReplayExporter.ExportSummary exportDone = rt.getReplayExporter().onAfterSimTick(gameLogic);
+                    if (exportDone != null) {
+                        clock.pauseAtExactBoundary();
+                        rt.setStatusToast("EXPORTED " + exportDone.outputFile.getName()
+                                + " (T" + exportDone.endTick + ", " + exportDone.totalCommands + " cmds)");
+                    }
+                    boolean trial = rt.isTrialMode();
+                    boolean preserveGz = rt.getSeekController().isActive() || rt.getMovieLinter().isActive();
+                    rt.getSavestateManager().onAfterSimTick(gameLogic, rt.getTasRng(), preserveGz, trial);
+                    if (!trial && rt.getUnitTrailBuffer().isEnabled()) {
+                        int afterTick = EngineBridge.getTick(gameLogic);
+                        if (rt.getUnitTrailBuffer().shouldSampleAtTick(afterTick)) {
+                            rt.getUnitTrailBuffer().recordSample(
+                                    afterTick, EngineBridge.captureUnitTrailSamples(gameLogic));
+                        }
+                    }
+                    rt.getSeekController().onAfterSimTick(gameLogic, rt);
+                    rt.getMovieLinter().onAfterSimTick(gameLogic, rt);
+                }
+            });
+
+            rt.getSeekController().afterFrame(gameLogic, rt);
+            rt.getMovieLinter().afterFrame(gameLogic, rt);
+            rt.getVerifier().afterFrame(gameLogic, clock, rt.getTasRng());
+            rt.getSavestateVerifier().afterFrame(gameLogic, clock, rt.getTasRng(), rt.getSavestateManager());
+            rt.getMovieVerifier().afterFrame(gameLogic, rt);
+            rt.getReplayVerifier().afterFrame(gameLogic, rt);
+        } finally {
+            EngineBridge.endFrameSession();
+        }
     }
 
     /**
@@ -220,6 +227,7 @@ public final class EngineHooks {
         if (!EngineBridge.ensureInitialized(gameLogic.getClass().getClassLoader())) {
             return;
         }
+        EngineBridge.invalidateFrameSessionCache();
         TasRuntime rt = TasRuntime.get();
         EngineBridge.checkAndRecordEngineVersion(gameLogic, rt.getHookHealth());
         TasConfig cfg = rt.getConfig();
@@ -272,7 +280,7 @@ public final class EngineHooks {
         rt.getMovieLinter().resetForNewLevel();
         rt.getSavestateManager().resetForNewLevel();
         rt.getUnitTrailBuffer().resetForNewLevel();
-        if (rt.getUnitTrailBuffer().isEnabled()) {
+        if (!rt.isTrialMode() && rt.getUnitTrailBuffer().isEnabled()) {
             rt.getUnitTrailBuffer().recordSample(
                     EngineBridge.getTick(gameLogic), EngineBridge.captureUnitTrailSamples(gameLogic));
         }
@@ -456,8 +464,15 @@ public final class EngineHooks {
 
     public static void onSlickRenderOverlay(Object slickGame, Object container, Object graphics) {
         TasRuntime rt = TasRuntime.get();
-        if (rt.getConfig().isEnabled()) {
-            Object engine = EngineBridge.getEngineFromSlick(slickGame);
+        if (!rt.getConfig().isEnabled()) {
+            rt.getHudOverlay().render(slickGame, container, graphics, rt);
+            return;
+        }
+        Object engine = EngineBridge.getEngineFromSlick(slickGame);
+        if (engine != null) {
+            EngineBridge.beginFrameSession(engine);
+        }
+        try {
             if (engine != null) {
                 EngineBridge.checkAndRecordEngineVersion(engine, rt.getHookHealth());
                 if (EngineBridge.isMultiplayer(engine)) {
@@ -481,7 +496,11 @@ public final class EngineHooks {
             if (rt.getSavestateManager().hasPendingRequest() && modalOpen) {
                 rt.getSavestateManager().processPendingActions(engine, rt);
             }
+            rt.getHudOverlay().render(slickGame, container, graphics, rt);
+        } finally {
+            if (engine != null) {
+                EngineBridge.endFrameSession();
+            }
         }
-        rt.getHudOverlay().render(slickGame, container, graphics, rt);
     }
 }

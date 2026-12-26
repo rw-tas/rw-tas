@@ -19,13 +19,14 @@ import random
 import re
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .launcher import load_launcher_config
+from .logging_setup import get_companion_logger
 from .optimizer import (
     EvalMetrics,
     ObjectiveFn,
@@ -39,6 +40,8 @@ from .parallel_optimizer import ParallelWorkerPool
 from .rwtas_client import RwTasClient
 from .rwtas_format import RwtasMovie, load_rwtas_file, save_rwtas_file
 from .scripting import run_reactive_compile_source, validate_script_source
+
+_LOG = get_companion_logger("seed_hunter")
 
 SEED_OBJECTIVES: tuple[str, ...] = (
     "victory_igt",
@@ -382,6 +385,36 @@ def _movie_mode(state: dict[str, Any]) -> str:
     return str(state.get("movieMode", "OFF"))
 
 
+def _get_state_lean(cli: Any) -> dict[str, Any]:
+    fn: Any = cli.get_state
+    try:
+        return dict(fn(include_greenzone_ticks=False))
+    except TypeError:
+        return dict(fn())
+
+
+def _set_trial_mode_if_supported(cli: Any, enabled: bool) -> bool:
+    fn = getattr(cli, "set_trial_mode", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(bool(enabled))
+        return True
+    except Exception:
+        _LOG.debug("set_trial_mode(%s) failed or unsupported", enabled, exc_info=True)
+        return False
+
+
+@contextlib.contextmanager
+def _trial_mode_guard(cli: Any) -> Iterator[None]:
+    active = _set_trial_mode_if_supported(cli, True)
+    try:
+        yield
+    finally:
+        if active:
+            _set_trial_mode_if_supported(cli, False)
+
+
 def _rewind_client_to_t0(client: Any, timeout_s: float = 15.0, poll_s: float = 0.01) -> None:
     rewind_fn = getattr(client, "rewind_tick_zero", None)
     if callable(rewind_fn):
@@ -395,7 +428,7 @@ def _rewind_client_to_t0(client: Any, timeout_s: float = 15.0, poll_s: float = 0
             seek_fn(0, force_reload=True, reload_before_tick=0)
         deadline = time.monotonic() + max(1.0, float(timeout_s))
         while time.monotonic() < deadline:
-            st = client.get_state()
+            st = _get_state_lean(client)
             if not _is_seeking(st) and int(st.get("tick", 0)) == 0:
                 return
             if poll_s > 0.0:
@@ -530,8 +563,8 @@ class SeedHunter:
                 if callable(cancel_fn):
                     with contextlib.suppress(Exception):
                         cancel_fn()
-                return cli.get_state(), False
-            st = cli.get_state()
+                return _get_state_lean(cli), False
+            st = _get_state_lean(cli)
             if st.get("modalOpen"):
                 dm = getattr(cli, "dismiss_modal", None)
                 if callable(dm):
@@ -552,7 +585,7 @@ class SeedHunter:
         if callable(cancel_fn):
             with contextlib.suppress(Exception):
                 cancel_fn()
-        return cli.get_state(), True
+        return _get_state_lean(cli), True
 
     def _capture_seed_metrics(
         self,
@@ -601,7 +634,7 @@ class SeedHunter:
             if callable(dm):
                 with contextlib.suppress(Exception):
                     dm()
-            st0 = cli.get_state()
+            st0 = _get_state_lean(cli)
             if _movie_mode(st0) != "PLAYBACK":
                 cli.set_movie_mode("PLAYBACK")
 
@@ -630,7 +663,7 @@ class SeedHunter:
                 )
                 if not ok:
                     raise RuntimeError(out_txt.strip() or "Reactive script failed")
-                st = cli.get_state()
+                st = _get_state_lean(cli)
                 cur_tick = int(st.get("tick", 0))
                 if (
                     cur_tick < target
@@ -749,10 +782,11 @@ class SeedHunter:
                 worker_q.put(cli)
 
         if len(self._clients) == 1:
-            for s in seed_list:
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                _worker_task(s)
+            with _trial_mode_guard(self._clients[0]):
+                for s in seed_list:
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    _worker_task(s)
         else:
             with ThreadPoolExecutor(max_workers=len(self._clients)) as pool:
                 futs: list[Future[SeedTrialResult | None]] = [pool.submit(_worker_task, s) for s in seed_list]

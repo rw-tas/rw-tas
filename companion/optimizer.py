@@ -11,6 +11,7 @@ Zero third-party dependencies — pure Python 3.14 standard library.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import itertools
 import json
@@ -18,14 +19,17 @@ import math
 import random
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from .logging_setup import get_companion_logger
 from .rwtas_client import RwTasClient
 from .rwtas_format import RwtasMovie, load_rwtas_file, save_rwtas_file
 from .scripting import TasScriptContext, _ReactiveTrialStop
+
+_LOG = get_companion_logger("optimizer")
 
 # ---------------------------------------------------------------------------
 # Parameter Space Specifications
@@ -736,6 +740,7 @@ class TasOptimizer:
         self._trial_counter: int = 0
         self._best_victory_tick: int | None = None
         self._cache: dict[tuple[tuple[str, Any], ...], TrialResult] = {}
+        self._trial_mode_depth: int = 0
 
     def _effective_target_tick(self) -> int:
         ceiling = (
@@ -753,7 +758,7 @@ class TasOptimizer:
             try:
                 fn()
             except Exception:
-                pass
+                _LOG.debug("dismiss_modal failed or unsupported", exc_info=True)
 
     def _cancel_seek_if_supported(self) -> None:
         fn = getattr(self.client, "cancel_seek", None)
@@ -761,7 +766,7 @@ class TasOptimizer:
             try:
                 fn()
             except Exception:
-                pass
+                _LOG.debug("cancel_seek failed or unsupported", exc_info=True)
 
     def _capture_greenzone_if_supported(self) -> None:
         fn = getattr(self.client, "capture_greenzone", None)
@@ -769,7 +774,37 @@ class TasOptimizer:
             try:
                 fn()
             except Exception:
-                pass
+                _LOG.debug("capture_greenzone failed or unsupported", exc_info=True)
+
+    def _set_trial_mode_if_supported(self, enabled: bool) -> bool:
+        fn = getattr(self.client, "set_trial_mode", None)
+        if not callable(fn):
+            return False
+        try:
+            fn(bool(enabled))
+            return True
+        except Exception:
+            _LOG.debug("set_trial_mode(%s) failed or unsupported", enabled, exc_info=True)
+            return False
+
+    @contextlib.contextmanager
+    def _trial_mode_guard(self) -> Iterator[None]:
+        entered_outer = self._trial_mode_depth == 0
+        activated = self._set_trial_mode_if_supported(True) if entered_outer else False
+        self._trial_mode_depth += 1
+        try:
+            yield
+        finally:
+            self._trial_mode_depth = max(0, self._trial_mode_depth - 1)
+            if entered_outer and activated:
+                self._set_trial_mode_if_supported(False)
+
+    def _get_state_lean(self) -> dict[str, Any]:
+        fn: Any = self.client.get_state
+        try:
+            return dict(fn(include_greenzone_ticks=False))
+        except TypeError:
+            return dict(fn())
 
     def _seek_compat(
         self,
@@ -816,8 +851,8 @@ class TasOptimizer:
         while time.monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
                 self._cancel_seek_if_supported()
-                return self.client.get_state(), False
-            st = self.client.get_state()
+                return self._get_state_lean(), False
+            st = self._get_state_lean()
             if st.get("modalOpen"):
                 self._dismiss_modal_if_supported()
             if self.stop_on_victory and (st.get("victory") or st.get("defeat")):
@@ -829,7 +864,7 @@ class TasOptimizer:
             time.sleep(self.poll_interval_s)
         # Wall-clock safety break: cancel cleanly instead of hanging forever
         self._cancel_seek_if_supported()
-        return self.client.get_state(), True
+        return self._get_state_lean(), True
 
     def _get_units_compat(self, limit: int = 1000, exclude_trees: bool = True) -> list[dict[str, Any]]:
         fn: Any = self.client.get_units
@@ -847,7 +882,7 @@ class TasOptimizer:
                 if isinstance(res, dict):
                     return res
             except Exception:
-                pass
+                _LOG.debug("get_ai failed or unsupported", exc_info=True)
         return {}
 
     def _capture_metrics(self, state: dict[str, Any], elapsed_ms: float) -> EvalMetrics:
@@ -898,7 +933,7 @@ class TasOptimizer:
     def prepare_baseline(self, cancel_event: threading.Event | None = None) -> EvalMetrics:
         """Dismisses mission modals, ensures PLAYBACK mode, pins exact Greenzone @ baseline_tick, and scores baseline."""
         self._dismiss_modal_if_supported()
-        st = self.client.get_state()
+        st = self._get_state_lean()
         if self._movie_mode(st) != "PLAYBACK":
             self.client.set_movie_mode("PLAYBACK")
         self.client.replace_all_commands(self.base_commands, increment_rerecord=False, auto_resync=False)
@@ -1079,7 +1114,7 @@ class TasOptimizer:
         if pruned_metrics is not None:
             return pruned_metrics, all_cmds
 
-        st_now = self.client.get_state()
+        st_now = self._get_state_lean()
         cur_tick = int(st_now.get("tick", self.baseline_tick))
         if (
             not stopped_by_signal
@@ -1284,65 +1319,66 @@ class TasOptimizer:
         self._trial_counter = 0
         self._cache.clear()
 
-        baseline_score: float | None = None
-        if evaluate_baseline:
-            base_metrics = self.prepare_baseline(cancel_event=cancel_event)
-            baseline_score = float(objective(base_metrics))
-        else:
-            st = self.client.get_state()
-            if self._movie_mode(st) != "PLAYBACK":
-                self.client.set_movie_mode("PLAYBACK")
-
         trials: list[TrialResult] = []
         best: TrialResult | None = None
         cancelled = False
+        baseline_score: float | None = None
 
-        def _eval(p: ParamDict) -> TrialResult | None:
-            nonlocal best, cancelled
-            if self._is_cancelled(cancel_event):
-                cancelled = True
-                return None
-            if len(trials) >= max_trials:
-                return None
-            was_cached = _param_key(p) in self._cache
-            if reactive_runner is not None:
-                res = self.evaluate_reactive_candidate(
-                    p,
-                    reactive_runner,
-                    objective,
-                    default_team=default_team,
-                    keep_base_commands=keep_base_commands,
-                    cancel_event=cancel_event,
-                )
+        with self._trial_mode_guard():
+            if evaluate_baseline:
+                base_metrics = self.prepare_baseline(cancel_event=cancel_event)
+                baseline_score = float(objective(base_metrics))
             else:
-                assert builder is not None
-                res = self.evaluate_candidate(p, builder, objective, cancel_event=cancel_event)
-            if not was_cached:
-                trials.append(res)
-                if best is None or res.score > best.score:
-                    best = res
-                if on_trial is not None:
-                    on_trial(res, best)
-            cancelled = cancelled or self._is_cancelled(cancel_event)
-            return res
+                st = self._get_state_lean()
+                if self._movie_mode(st) != "PLAYBACK":
+                    self.client.set_movie_mode("PLAYBACK")
 
-        strat_cancelled = self._dispatch_search_strategy(
-            strat,
-            param_space,
-            max_trials,
-            seed,
-            initial_params,
-            max_rounds,
-            shrink_factor,
-            population_size,
-            generations,
-            elite_count,
-            mutation_rate,
-            trials,
-            cancel_event,
-            _eval,
-        )
-        cancelled = cancelled or strat_cancelled or self._is_cancelled(cancel_event)
+            def _eval(p: ParamDict) -> TrialResult | None:
+                nonlocal best, cancelled
+                if self._is_cancelled(cancel_event):
+                    cancelled = True
+                    return None
+                if len(trials) >= max_trials:
+                    return None
+                was_cached = _param_key(p) in self._cache
+                if reactive_runner is not None:
+                    res = self.evaluate_reactive_candidate(
+                        p,
+                        reactive_runner,
+                        objective,
+                        default_team=default_team,
+                        keep_base_commands=keep_base_commands,
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    assert builder is not None
+                    res = self.evaluate_candidate(p, builder, objective, cancel_event=cancel_event)
+                if not was_cached:
+                    trials.append(res)
+                    if best is None or res.score > best.score:
+                        best = res
+                    if on_trial is not None:
+                        on_trial(res, best)
+                cancelled = cancelled or self._is_cancelled(cancel_event)
+                return res
+
+            strat_cancelled = self._dispatch_search_strategy(
+                strat,
+                param_space,
+                max_trials,
+                seed,
+                initial_params,
+                max_rounds,
+                shrink_factor,
+                population_size,
+                generations,
+                elite_count,
+                mutation_rate,
+                trials,
+                cancel_event,
+                _eval,
+            )
+            cancelled = cancelled or strat_cancelled or self._is_cancelled(cancel_event)
 
         final_eval_tick = (
             best.metrics.tick
@@ -1827,45 +1863,49 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         auto_cutoff = bool(args.auto_cutoff or args.eval_tick <= 0)
         runner, client, pool = _create_cli_runner(args, base_commands, header, client, auto_cutoff)
-        base_metrics = runner.prepare_baseline()
-        objective = make_builtin_objective(
-            args.objective,
-            baseline_enemy_hp=base_metrics.enemy_hp,
-            unit_ids=_collect_target_units(base_commands, cmd_indices),
-            target_x=args.target_x,
-            target_y=args.target_y,
+        trial_ctx: contextlib.AbstractContextManager[Any] = (
+            runner._trial_mode_guard() if isinstance(runner, TasOptimizer) else contextlib.nullcontext()
         )
-        base_score = float(objective(base_metrics))
-        mode_tag = (
-            f"Auto-Cutoff (bestVictory=T{base_metrics.tick})"
-            if (auto_cutoff and base_metrics.victory)
-            else (f"Auto-Cutoff (cap=+{args.max_eval_ticks}t)" if auto_cutoff else f"T{args.eval_tick}")
-        )
-        print(
-            f"[OPT] Baseline @{mode_tag} (workers={workers}, cmds={cmd_indices}): score={base_score:.3f} "
-            f"tick=T{base_metrics.tick} victory={base_metrics.victory} "
-            f"(playerHp={base_metrics.player_hp:.1f} enemyHp={base_metrics.enemy_hp:.1f} "
-            f"credits={base_metrics.player_credits:.1f})"
-        )
-
-        def _on_trial(tr: TrialResult, best: TrialResult) -> None:
-            mark = "*" if tr.trial_index == best.trial_index else " "
-            flags = " [WIN]" if tr.metrics.victory else (" [PRUNED]" if tr.metrics.pruned_at_cutoff else (" [TIMEOUT]" if tr.metrics.timed_out else ""))
+        with trial_ctx:
+            base_metrics = runner.prepare_baseline()
+            objective = make_builtin_objective(
+                args.objective,
+                baseline_enemy_hp=base_metrics.enemy_hp,
+                unit_ids=_collect_target_units(base_commands, cmd_indices),
+                target_x=args.target_x,
+                target_y=args.target_y,
+            )
+            base_score = float(objective(base_metrics))
+            mode_tag = (
+                f"Auto-Cutoff (bestVictory=T{base_metrics.tick})"
+                if (auto_cutoff and base_metrics.victory)
+                else (f"Auto-Cutoff (cap=+{args.max_eval_ticks}t)" if auto_cutoff else f"T{args.eval_tick}")
+            )
             print(
-                f"[OPT] {mark} Trial #{tr.trial_index:02d}: score={tr.score:.3f} @T{tr.metrics.tick}{flags} "
-                f"params={tr.params} ({tr.elapsed_ms:.0f} ms)"
+                f"[OPT] Baseline @{mode_tag} (workers={workers}, cmds={cmd_indices}): score={base_score:.3f} "
+                f"tick=T{base_metrics.tick} victory={base_metrics.victory} "
+                f"(playerHp={base_metrics.player_hp:.1f} enemyHp={base_metrics.enemy_hp:.1f} "
+                f"credits={base_metrics.player_credits:.1f})"
             )
 
-        res = runner.run_search(
-            strategy=args.strategy,
-            param_space=space,
-            builder=builder,
-            objective=objective,
-            max_trials=args.max_trials,
-            seed=args.seed,
-            on_trial=_on_trial,
-            evaluate_baseline=False,
-        )
+            def _on_trial(tr: TrialResult, best: TrialResult) -> None:
+                mark = "*" if tr.trial_index == best.trial_index else " "
+                flags = " [WIN]" if tr.metrics.victory else (" [PRUNED]" if tr.metrics.pruned_at_cutoff else (" [TIMEOUT]" if tr.metrics.timed_out else ""))
+                print(
+                    f"[OPT] {mark} Trial #{tr.trial_index:02d}: score={tr.score:.3f} @T{tr.metrics.tick}{flags} "
+                    f"params={tr.params} ({tr.elapsed_ms:.0f} ms)"
+                )
+
+            res = runner.run_search(
+                strategy=args.strategy,
+                param_space=space,
+                builder=builder,
+                objective=objective,
+                max_trials=args.max_trials,
+                seed=args.seed,
+                on_trial=_on_trial,
+                evaluate_baseline=False,
+            )
         res.baseline_score = base_score
         if res.best is not None:
             print(

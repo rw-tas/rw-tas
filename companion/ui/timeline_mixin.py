@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import copy
 import queue
-import threading
 import tkinter as tk
+from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Any
 
+from ..logging_setup import get_companion_logger
 from ..preferences import UserPreferences
 from ..rwtas_client import RwTasClient
 from ..rwtas_format import (
@@ -23,6 +25,8 @@ from ..rwtas_format import (
 )
 from ..undo_history import TimelineUndoStack, UndoEntry
 from .dialogs import CommandEditorDialog, ImportReplayDialog
+
+_LOG = get_companion_logger("timeline")
 
 
 class TimelineMixin:
@@ -69,6 +73,9 @@ class TimelineMixin:
     user_prefs: UserPreferences
 
     if TYPE_CHECKING:
+
+        def _submit_rpc(self, fn: Callable[[], Any], *, label: str = "rpc") -> Future[Any] | None:
+            return None
 
         def _rpc_async(self, method: str, params: dict[str, Any] | None = None, refresh_movie: bool = False) -> None:
             return None
@@ -220,7 +227,7 @@ class TimelineMixin:
         hi = end / max(1.0, max_tick)
         try:
             self.timeline_scroll.set(lo, hi)
-        except Exception:
+        except tk.TclError:
             pass
         hover_str = f" | Hover: T{self._hover_tick}" if self._hover_tick is not None else ""
         cmd_str = f" [{self._hover_cmd_text}]" if self._hover_cmd_text else ""
@@ -631,7 +638,7 @@ class TimelineMixin:
     def _is_text_input_focused(self) -> bool:
         try:
             w = self.root.focus_get()
-        except Exception:
+        except (tk.TclError, KeyError):
             return False
         if w is None:
             return False
@@ -766,9 +773,10 @@ class TimelineMixin:
                     self._ui_queue.put(("movie", mv))
                     self._ui_queue.put(("undo_applied", (action, entry.label, res)))
                 except Exception as exc:
+                    _LOG.warning("timeline.%s failed: %s", action.lower(), exc, exc_info=True)
                     self._ui_queue.put(("rpc_err", (f"timeline.{action.lower()}", str(exc))))
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._submit_rpc(worker, label=f"timeline.{action.lower()}")
         else:
             self._apply_offline_history_snapshot(cmds, hdr, cps, units)
             self._refresh_command_table()
@@ -971,9 +979,10 @@ class TimelineMixin:
                 )
                 self._ui_queue.put(("replay_imported", (res, pre_cmds, pre_hdr, pre_cps)))
             except Exception as exc:
+                _LOG.warning("replay.import failed: %s", exc, exc_info=True)
                 self._ui_queue.put(("rpc_err", ("replay.import", str(exc))))
 
-        threading.Thread(target=worker, name="rwtas-import-replay", daemon=True).start()
+        self._submit_rpc(worker, label="replay.import")
 
     def _save_movie_dialog(self) -> None:
         init_dir = self.user_prefs.last_movie_dir if hasattr(self, "user_prefs") else ""

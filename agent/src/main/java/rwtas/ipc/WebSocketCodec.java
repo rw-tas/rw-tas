@@ -6,6 +6,8 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -97,7 +99,7 @@ public final class WebSocketCodec {
         }
 
         String origin = headers.get("origin");
-        if (origin != null && !isAllowedLocalOrigin(origin)) {
+        if (!isAllowedLocalOrigin(origin)) {
             sendHttpError(out, "403 Forbidden");
             return false;
         }
@@ -112,15 +114,70 @@ public final class WebSocketCodec {
         return true;
     }
 
-    static boolean isAllowedLocalOrigin(String origin) {
-        String lower = origin.trim().toLowerCase(Locale.ROOT);
-        return lower.isEmpty()
-                || "null".equals(lower)
-                || lower.startsWith("http://127.0.0.1")
-                || lower.startsWith("https://127.0.0.1")
-                || lower.startsWith("http://localhost")
-                || lower.startsWith("https://localhost")
-                || lower.startsWith("file://");
+    /**
+     * Validates an HTTP {@code Origin} header against strict loopback-only browser origins.
+     *
+     * <p>Java {@code null} (absent {@code Origin} header, typical for native/Python clients) is
+     * allowed. Literal {@code "null"} (sandboxed iframes / {@code file://} pages), non-HTTP(S)
+     * schemes, userinfo ({@code @}), paths/queries/fragments, invalid ports, and suffix-spoofed
+     * hosts (e.g. {@code http://localhost.evil.com}) are strictly rejected.</p>
+     */
+    public static boolean isAllowedLocalOrigin(String origin) {
+        if (origin == null) {
+            return true;
+        }
+        String trimmed = origin.trim();
+        if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed)) {
+            return false;
+        }
+        URI uri;
+        try {
+            uri = new URI(trimmed);
+        } catch (URISyntaxException e) {
+            return false;
+        }
+        if (uri.isOpaque()) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+            return false;
+        }
+        if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
+            return false;
+        }
+        String rawPath = uri.getRawPath();
+        if ((rawPath != null && !rawPath.isEmpty())
+                || uri.getRawQuery() != null
+                || uri.getRawFragment() != null) {
+            return false;
+        }
+        String rawAuthority = uri.getRawAuthority();
+        if (rawAuthority == null || rawAuthority.indexOf('@') >= 0) {
+            return false;
+        }
+        return isAllowedHostAndPort(uri.getHost(), uri.getPort(), rawAuthority);
+    }
+
+    private static boolean isAllowedHostAndPort(String host, int port, String rawAuthority) {
+        if (host == null) {
+            return false;
+        }
+        String hostLower = host.toLowerCase(Locale.ROOT);
+        boolean allowedHost = "127.0.0.1".equals(hostLower)
+                || "localhost".equals(hostLower)
+                || "[::1]".equals(hostLower)
+                || "::1".equals(hostLower);
+        if (!allowedHost) {
+            return false;
+        }
+        if (port == -1) {
+            return rawAuthority.equalsIgnoreCase(host);
+        }
+        if (port < 1 || port > 65535) {
+            return false;
+        }
+        return rawAuthority.equalsIgnoreCase(host + ":" + port);
     }
 
     private static void sendHttpError(OutputStream out, String status) throws IOException {

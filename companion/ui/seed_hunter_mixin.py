@@ -6,11 +6,14 @@ import copy
 import queue
 import threading
 import tkinter as tk
+from collections.abc import Callable
+from concurrent.futures import Future
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Any
 
 from ..branches import BranchInfo, BranchManager
 from ..launcher import LauncherConfig, is_valid_rw_install_dir
+from ..logging_setup import get_companion_logger
 from ..parallel_optimizer import ParallelWorkerPool
 from ..rwtas_client import RwTasClient
 from ..rwtas_format import RwtasMovie, checkpoints_dict_to_list
@@ -21,6 +24,8 @@ from ..seed_hunter import (
     SeedTrialResult,
     parse_seed_spec,
 )
+
+_LOG = get_companion_logger("seed_hunter_ui")
 
 
 def format_seed_outcome(trial: SeedTrialResult) -> str:
@@ -82,6 +87,9 @@ class SeedHunterMixin:
     _seed_trials: dict[int, SeedTrialResult]
 
     if TYPE_CHECKING:
+
+        def _submit_rpc(self, fn: Callable[[], Any], *, label: str = "rpc") -> Future[Any] | None:
+            return None
 
         def _active_map_name(self) -> str:
             return ""
@@ -412,7 +420,7 @@ class SeedHunterMixin:
                         initial_seed=orig_seed,
                     )
                 except Exception:
-                    pass
+                    _LOG.warning("Failed to restore baseline commands/seed after seed hunt", exc_info=True)
             if done_event is not None:
                 self._ui_queue.put(done_event)
 
@@ -527,9 +535,10 @@ class SeedHunterMixin:
                     self._ui_queue.put(("movie", mv))
                     self._ui_queue.put(("seed_applied", (seed, res)))
                 except Exception as exc:
+                    _LOG.warning("seed.apply failed: %s", exc, exc_info=True)
                     self._ui_queue.put(("rpc_err", ("seed.apply", str(exc))))
 
-            threading.Thread(target=worker, name="rwtas-apply-seed", daemon=True).start()
+            self._submit_rpc(worker, label="seed.apply")
             return
 
         if isinstance(self.movie_header, dict):

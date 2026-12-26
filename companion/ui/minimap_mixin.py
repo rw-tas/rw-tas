@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import math
 import queue
-import threading
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import ttk
 from typing import TYPE_CHECKING, Any
 
@@ -152,6 +152,16 @@ class MinimapMixin:
     _mm_hover_text: str
 
     if TYPE_CHECKING:
+
+        def _submit_poll(
+            self,
+            key: str,
+            fn: Callable[[], list[tuple[str, Any]] | None],
+            *,
+            force: bool = False,
+            label: str = "",
+        ) -> bool:
+            return False
 
         def _rpc_async(self, method: str, params: dict[str, Any] | None = None, refresh_movie: bool = False) -> None:
             return None
@@ -436,7 +446,12 @@ class MinimapMixin:
 
     def _refresh_minimap_now(self, force_map: bool = False) -> None:
         cli = self.client
-        if cli is None or not cli.connected or not self.latest_state.get("inMatch"):
+        if (
+            cli is None
+            or not cli.connected
+            or not self.latest_state.get("inMatch")
+            or self.latest_state.get("multiplayerLocked")
+        ):
             self._redraw_minimap()
             return
         cur_map_path = str(self.latest_state.get("mapPath") or self.latest_state.get("mapName") or "")
@@ -448,31 +463,32 @@ class MinimapMixin:
         want_ai = bool(self.var_mm_show_ai_targets.get())
         want_astar = bool(self.var_mm_show_astar_paths.get())
 
-        def worker() -> None:
-            try:
-                if need_map:
-                    m_res = cli.get_map(include_intel=True)
-                    self._ui_queue.put(("map_data", m_res))
-                u_res = cli.get_units(limit=800, exclude_trees=exclude_trees, include_details=want_astar)
-                t_res = cli.get_teams()
-                self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
-                if want_trails:
-                    tr_res = cli.get_trails(
-                        scope=trail_scope,
-                        max_points_per_unit=200,
-                        max_events=300,
-                        include_events=include_events,
-                    )
-                    self._ui_queue.put(("trails_data", tr_res))
-                if want_ai:
-                    ai_res = cli.get_ai()
-                    self._ui_queue.put(("ai_data", ai_res))
-            except Exception:
-                pass
+        def worker() -> list[tuple[str, Any]]:
+            events: list[tuple[str, Any]] = []
+            if need_map:
+                m_res = cli.get_map(include_intel=True)
+                events.append(("map_data", m_res))
+            u_res = cli.get_units(limit=800, exclude_trees=exclude_trees, include_details=want_astar)
+            t_res = cli.get_teams()
+            events.append(("memory", (u_res.get("units", []), t_res.get("teams", []))))
+            if want_trails:
+                tr_res = cli.get_trails(
+                    scope=trail_scope,
+                    max_points_per_unit=200,
+                    max_events=300,
+                    include_events=include_events,
+                )
+                events.append(("trails_data", tr_res))
+            if want_ai:
+                ai_res = cli.get_ai()
+                events.append(("ai_data", ai_res))
+            return events
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_poll("minimap", worker, force=force_map, label="minimap")
 
     def _handle_ui_map_data(self, payload: Any) -> None:
+        if self.latest_state.get("multiplayerLocked"):
+            return
         if isinstance(payload, dict):
             self.last_map_data = dict(payload)
             self._mm_cached_map_intel = True
@@ -490,6 +506,8 @@ class MinimapMixin:
             self._redraw_minimap()
 
     def _handle_ui_trails_data(self, payload: Any) -> None:
+        if self.latest_state.get("multiplayerLocked"):
+            return
         if isinstance(payload, dict):
             self.last_trails_data = payload
             self._redraw_minimap()

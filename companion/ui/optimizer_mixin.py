@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import queue
 import threading
 import tkinter as tk
+from collections.abc import Callable
+from concurrent.futures import Future
 from tkinter import messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Any
 
 from ..branches import BranchManager
 from ..launcher import LauncherConfig, is_valid_rw_install_dir
+from ..logging_setup import get_companion_logger
 from ..optimizer import (
     OptimizationResult,
     TasOptimizer,
@@ -31,6 +35,8 @@ from ..scripting import (
     run_script_source,
 )
 from .dialogs import show_optimizer_help_dialog
+
+_LOG = get_companion_logger("optimizer_ui")
 
 
 class OptimizerMixin:
@@ -83,6 +89,9 @@ class OptimizerMixin:
 
     if TYPE_CHECKING:
 
+        def _submit_rpc(self, fn: Callable[[], Any], *, label: str = "rpc") -> Future[Any] | None:
+            return None
+
         def _active_map_name(self) -> str:
             return ""
 
@@ -97,11 +106,12 @@ class OptimizerMixin:
 
     def _get_ide_live_units(self) -> list[dict[str, Any]]:
         cli = self.client
-        if cli is None or not cli.connected:
+        if cli is None or not cli.connected or self.latest_state.get("multiplayerLocked"):
             return []
         try:
             return list(cli.get_units(limit=500, exclude_trees=True).get("units", []))
         except Exception:
+            _LOG.warning("Failed to fetch live units for Script IDE", exc_info=True)
             return []
 
     def _run_script_macro_async(self, src: str) -> None:
@@ -248,7 +258,7 @@ class OptimizerMixin:
                     try:
                         cli.replace_all_commands(base_cmds, increment_rerecord=False, auto_resync=False)
                     except Exception:
-                        pass
+                        _LOG.warning("Failed to restore baseline commands after script optimizer", exc_info=True)
                 self._ui_queue.put(("script_opt_done", (ok, out_text, res)))
 
         threading.Thread(target=worker, name="rwtas-script-optimizer", daemon=True).start()
@@ -648,27 +658,31 @@ class OptimizerMixin:
                     auto_cutoff=cfg["auto_cutoff"],
                     max_eval_ticks=cfg["max_eval_ticks"],
                 )
-            base_metrics = runner.prepare_baseline(cancel_event=self._opt_cancel_event)
-            objective = make_builtin_objective(
-                obj_name,
-                baseline_enemy_hp=base_metrics.enemy_hp,
-                unit_ids=target_units,
-                target_x=cfg["target_x"],
-                target_y=cfg["target_y"],
+            trial_ctx: contextlib.AbstractContextManager[Any] = (
+                runner._trial_mode_guard() if isinstance(runner, TasOptimizer) else contextlib.nullcontext()
             )
-            base_score = float(objective(base_metrics))
-            self._ui_queue.put(("opt_baseline", (base_score, base_metrics)))
-            res = runner.run_search(
-                strategy=strategy,
-                param_space=space,
-                builder=builder,
-                objective=objective,
-                max_trials=cfg["max_trials"],
-                seed=cfg["seed"],
-                cancel_event=self._opt_cancel_event,
-                on_trial=lambda tr, best: self._ui_queue.put(("opt_trial", (tr, best))),
-                evaluate_baseline=False,
-            )
+            with trial_ctx:
+                base_metrics = runner.prepare_baseline(cancel_event=self._opt_cancel_event)
+                objective = make_builtin_objective(
+                    obj_name,
+                    baseline_enemy_hp=base_metrics.enemy_hp,
+                    unit_ids=target_units,
+                    target_x=cfg["target_x"],
+                    target_y=cfg["target_y"],
+                )
+                base_score = float(objective(base_metrics))
+                self._ui_queue.put(("opt_baseline", (base_score, base_metrics)))
+                res = runner.run_search(
+                    strategy=strategy,
+                    param_space=space,
+                    builder=builder,
+                    objective=objective,
+                    max_trials=cfg["max_trials"],
+                    seed=cfg["seed"],
+                    cancel_event=self._opt_cancel_event,
+                    on_trial=lambda tr, best: self._ui_queue.put(("opt_trial", (tr, best))),
+                    evaluate_baseline=False,
+                )
             res.baseline_score = base_score
             done_event = ("opt_done", res)
         except Exception as exc:
@@ -680,7 +694,7 @@ class OptimizerMixin:
                 try:
                     cli.replace_all_commands(base_cmds, increment_rerecord=False, auto_resync=False)
                 except Exception:
-                    pass
+                    _LOG.warning("Failed to restore baseline commands after optimizer", exc_info=True)
             if done_event is not None:
                 self._ui_queue.put(done_event)
 
@@ -714,9 +728,10 @@ class OptimizerMixin:
                 self._ui_queue.put(("movie", mv))
                 self._ui_queue.put(("rpc_ok", ("optimizer.apply", {"score": best_score})))
             except Exception as exc:
+                _LOG.warning("optimizer.apply failed: %s", exc, exc_info=True)
                 self._ui_queue.put(("rpc_err", ("optimizer.apply", str(exc))))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label="optimizer.apply")
 
     def _build_optimizer_best_branch_movie(self, best_commands: list[dict[str, Any]]) -> RwtasMovie:
         header = copy.deepcopy(self.movie_header) if isinstance(self.movie_header, dict) else {}

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import queue
-import threading
 import tkinter as tk
+from collections.abc import Callable
+from concurrent.futures import Future
 from tkinter import ttk
 from typing import TYPE_CHECKING, Any
 
+from ..logging_setup import get_companion_logger
 from ..rwtas_client import RwTasClient
+
+_LOG = get_companion_logger("lint")
 
 
 class LintMixin:
@@ -30,6 +34,9 @@ class LintMixin:
     lint_cp_tree: ttk.Treeview
 
     if TYPE_CHECKING:
+
+        def _submit_rpc(self, fn: Callable[[], Any], *, label: str = "rpc") -> Future[Any] | None:
+            return None
 
         def _rpc_async(self, method: str, params: dict[str, Any] | None = None, refresh_movie: bool = False) -> None:
             return None
@@ -173,9 +180,10 @@ class LintMixin:
                     rpt = cli.get_lint_report()
                     self._ui_queue.put(("lint_report", rpt))
             except Exception as exc:
+                _LOG.warning("movie.verify failed: %s", exc, exc_info=True)
                 self._ui_queue.put(("rpc_err", ("movie.verify", str(exc))))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label="movie.verify")
 
     def _cancel_lint_verify(self) -> None:
         if self.client is None or not self.client.connected:
@@ -192,9 +200,10 @@ class LintMixin:
                 rpt = cli.get_lint_report()
                 self._ui_queue.put(("lint_report", rpt))
             except Exception as exc:
+                _LOG.warning("movie.lintReport failed: %s", exc, exc_info=True)
                 self._ui_queue.put(("rpc_err", ("movie.lintReport", str(exc))))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label="movie.lintReport")
 
     def _render_lint_report(self, report: dict[str, Any]) -> None:
         if not isinstance(report, dict):
@@ -275,9 +284,10 @@ class LintMixin:
                 res = cli.apply_lint_report(apply_remaps=True, write_checkpoints=write_cp, increment_rerecord=False)
                 self._ui_queue.put(("lint_applied", res))
             except Exception as exc:
+                _LOG.warning("movie.applyLint failed: %s", exc, exc_info=True)
                 self._ui_queue.put(("rpc_err", ("movie.applyLint", str(exc))))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label="movie.applyLint")
 
     def _on_lint_issue_double_click(self, _event: Any) -> None:
         sel = self.lint_issues_tree.selection()

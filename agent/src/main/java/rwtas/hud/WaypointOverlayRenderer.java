@@ -1,6 +1,7 @@
 package rwtas.hud;
 
 import rwtas.bridge.EngineBridge;
+import rwtas.bridge.SingleplayerSessionGuard;
 import rwtas.bridge.SlickGraphicsBridge;
 import rwtas.core.TasRuntime;
 import rwtas.movie.MovieManager;
@@ -224,10 +225,42 @@ public final class WaypointOverlayRenderer {
             boolean drawSightRings,
             String ringScope,
             boolean drawAstarPaths) {
-        if (graphics == null || engine == null || runtime == null || runtime.isMultiplayerLocked()) {
-            return;
-        }
-        if (!EngineBridge.isInTasEligibleMatch(engine)) {
+        SingleplayerSessionGuard guard = EngineBridge.verifySingleplayerSession(engine);
+        render(
+                guard,
+                graphics,
+                engine,
+                runtime,
+                drawWaypoints,
+                lookaheadTicks,
+                drawAttackRings,
+                drawSightRings,
+                ringScope,
+                drawAstarPaths);
+    }
+
+    /**
+     * Renders world-space waypoints, tactical range/sight rings, and A* paths strictly gated by a
+     * non-null {@link SingleplayerSessionGuard}; fails closed immediately if {@code guard} is null
+     * or does not match {@code engine}.
+     */
+    public void render(
+            SingleplayerSessionGuard guard,
+            Object graphics,
+            Object engine,
+            TasRuntime runtime,
+            boolean drawWaypoints,
+            int lookaheadTicks,
+            boolean drawAttackRings,
+            boolean drawSightRings,
+            String ringScope,
+            boolean drawAstarPaths) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || graphics == null
+                || engine == null
+                || runtime == null
+                || runtime.isMultiplayerLocked()) {
             return;
         }
         if (!drawWaypoints && !drawAttackRings && !drawSightRings && !drawAstarPaths) {

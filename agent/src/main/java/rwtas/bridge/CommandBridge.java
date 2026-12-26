@@ -14,21 +14,27 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * Package-internal bridge for {@code CommandController} staging/capture/injection,
+ * Package-internal bridge for singleplayer {@code CommandController} staging/capture/injection,
  * live unit/action enumeration, and movie header metadata.
+ *
+ * <p>Every match-scoped method requires a non-null {@link SingleplayerSessionGuard} issued by
+ * {@link EngineBridge#verifySingleplayerSession(Object)} and fails closed immediately if missing.</p>
  */
 final class CommandBridge {
 
     private CommandBridge() {
     }
 
-    static int getStagedCommandCount(Object engine) {
+    static int getStagedCommandCount(SingleplayerSessionGuard guard, Object engine) {
+        if (guard == null || !guard.isForEngine(engine) || !CommandHandles.isReady() || !CoreHandles.isReady()) {
+            return 0;
+        }
         try {
-            Object cmdCtrl = RwHandles.cmdControllerField.get(engine);
+            Object cmdCtrl = CoreHandles.cmdControllerField.get(engine);
             if (cmdCtrl == null) {
                 return 0;
             }
-            Object pending = RwHandles.cmdPendingSpField.get(cmdCtrl);
+            Object pending = CommandHandles.cmdPendingSpField.get(cmdCtrl);
             if (pending instanceof Collection) {
                 return ((Collection<?>) pending).size();
             }
@@ -39,51 +45,61 @@ final class CommandBridge {
     }
 
     @SuppressWarnings("unchecked")
-    static List<Object> getPendingCommandList(Object engine) {
-        if (engine == null || !RwHandles.initialized) {
+    static List<Object> getPendingCommandList(SingleplayerSessionGuard guard, Object engine) {
+        if (guard == null || !guard.isForEngine(engine) || !CommandHandles.isReady() || !CoreHandles.isReady()) {
             return null;
         }
         try {
-            Object cmdCtrl = RwHandles.cmdControllerField.get(engine);
+            Object cmdCtrl = CoreHandles.cmdControllerField.get(engine);
             if (cmdCtrl == null) {
                 return null;
             }
-            Object pending = RwHandles.cmdPendingSpField.get(cmdCtrl);
+            Object pending = CommandHandles.cmdPendingSpField.get(cmdCtrl);
             return (pending instanceof List) ? (List<Object>) pending : null;
         } catch (Throwable t) {
             return null;
         }
     }
 
-    static boolean isPlayerCommand(Object engine, Object rwCommand) {
-        if (engine == null || rwCommand == null || !RwHandles.initialized) {
+    static boolean isPlayerCommand(SingleplayerSessionGuard guard, Object engine, Object rwCommand) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || rwCommand == null
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return false;
         }
         try {
-            Object playerTeam = RwHandles.playerTeamField.get(engine);
-            Object cmdTeam = RwHandles.cmdTeamField.get(rwCommand);
-            Object cmdPlayer = RwHandles.cmdPlayerField.get(rwCommand);
+            Object playerTeam = CoreHandles.playerTeamField.get(engine);
+            Object cmdTeam = CommandHandles.cmdTeamField.get(rwCommand);
+            Object cmdPlayer = CommandHandles.cmdPlayerField.get(rwCommand);
             return (playerTeam != null && (playerTeam.equals(cmdTeam) || playerTeam.equals(cmdPlayer)))
-                    || (cmdTeam != null && !RwHandles.teamIsAiField.getBoolean(cmdTeam));
+                    || (cmdTeam != null && !CommandHandles.teamIsAiField.getBoolean(cmdTeam));
         } catch (Throwable t) {
             return false;
         }
     }
 
-    static byte[][] capturePendingAiCommandBytes(Object engine) throws Throwable {
-        List<Object> pending = getPendingCommandList(engine);
+    static byte[][] capturePendingAiCommandBytes(SingleplayerSessionGuard guard, Object engine) throws Throwable {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !CommandHandles.isReady()
+                || !SidecarHandles.isReady()) {
+            return new byte[0][];
+        }
+        List<Object> pending = getPendingCommandList(guard, engine);
         if (pending == null || pending.isEmpty()) {
             return new byte[0][];
         }
         List<byte[]> serialized = new ArrayList<byte[]>();
         for (int i = 0; i < pending.size(); i++) {
             Object cmd = pending.get(i);
-            if (cmd == null || isPlayerCommand(engine, cmd)) {
+            if (cmd == null || isPlayerCommand(guard, engine, cmd)) {
                 continue;
             }
-            Object outStream = RwHandles.outStreamCtor.newInstance();
-            RwHandles.cmdWriteStreamMethod.invoke(cmd, outStream);
-            byte[] bytes = (byte[]) RwHandles.outStreamToBytesMethod.invoke(outStream);
+            Object outStream = SidecarHandles.outStreamCtor.newInstance();
+            CommandHandles.cmdWriteStreamMethod.invoke(cmd, outStream);
+            byte[] bytes = (byte[]) SidecarHandles.outStreamToBytesMethod.invoke(outStream);
             if (bytes != null && bytes.length > 0) {
                 serialized.add(bytes);
             }
@@ -91,16 +107,24 @@ final class CommandBridge {
         return serialized.toArray(new byte[serialized.size()][]);
     }
 
-    static void restorePendingAiCommandBytes(Object engine, byte[][] payloads) throws Throwable {
-        Object cmdCtrl = RwHandles.cmdControllerField.get(engine);
+    static void restorePendingAiCommandBytes(
+            SingleplayerSessionGuard guard, Object engine, byte[][] payloads) throws Throwable {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !CommandHandles.isReady()
+                || !SidecarHandles.isReady()
+                || !CoreHandles.isReady()) {
+            return;
+        }
+        Object cmdCtrl = CoreHandles.cmdControllerField.get(engine);
         if (cmdCtrl == null) {
             return;
         }
-        RwHandles.cmdClearAllMethod.invoke(cmdCtrl);
+        CommandHandles.cmdClearAllMethod.invoke(cmdCtrl);
         if (payloads == null || payloads.length == 0) {
             return;
         }
-        List<Object> pending = getPendingCommandList(engine);
+        List<Object> pending = getPendingCommandList(guard, engine);
         if (pending == null) {
             return;
         }
@@ -108,66 +132,67 @@ final class CommandBridge {
             if (data == null || data.length == 0) {
                 continue;
             }
-            Object cmd = RwHandles.cmdCreateEmptyMethod.invoke(cmdCtrl);
-            Object inStream = RwHandles.inStreamBytesCtor.newInstance((Object) data);
-            RwHandles.cmdReadStreamMethod.invoke(cmd, inStream);
-            RwHandles.cmdIssuedIgtField.setInt(cmd, RwHandles.igtMsField.getInt(engine));
+            Object cmd = CommandHandles.cmdCreateEmptyMethod.invoke(cmdCtrl);
+            Object inStream = SidecarHandles.inStreamBytesCtor.newInstance((Object) data);
+            CommandHandles.cmdReadStreamMethod.invoke(cmd, inStream);
+            CommandHandles.cmdIssuedIgtField.setInt(cmd, CoreHandles.igtMsField.getInt(engine));
             pending.add(cmd);
         }
     }
 
-    static TasCommand captureEngineCommand(Object rwCommand, int tick, int seq, UnitTracker tracker) {
-        if (rwCommand == null || !RwHandles.initialized) {
+    static TasCommand captureEngineCommand(
+            SingleplayerSessionGuard guard, Object rwCommand, int tick, int seq, UnitTracker tracker) {
+        if (guard == null || rwCommand == null || !CommandHandles.isReady() || !CoreHandles.isReady()) {
             return null;
         }
         try {
-            Object teamObj = RwHandles.cmdTeamField.get(rwCommand);
-            int teamId = teamObj != null ? RwHandles.teamIdField.getInt(teamObj) : 0;
+            Object teamObj = CommandHandles.cmdTeamField.get(rwCommand);
+            int teamId = teamObj != null ? CoreHandles.teamIdField.getInt(teamObj) : 0;
 
-            Object playerObj = RwHandles.cmdPlayerField.get(rwCommand);
+            Object playerObj = CommandHandles.cmdPlayerField.get(rwCommand);
             Integer commandingPlayerId = playerObj != null
-                    ? Integer.valueOf(RwHandles.teamIdField.getInt(playerObj))
+                    ? Integer.valueOf(CoreHandles.teamIdField.getInt(playerObj))
                     : null;
 
             long[] unitIds = extractCommandUnitIds(rwCommand);
             String[] unitTags = tracker != null ? tracker.resolveTagsForIds(unitIds) : null;
 
-            Object wpObj = RwHandles.cmdWaypointField.get(rwCommand);
+            Object wpObj = CommandHandles.cmdWaypointField.get(rwCommand);
             TasWaypoint wp = wpObj != null ? captureWaypoint(wpObj) : null;
 
             String actionId = null;
-            Object actionIdObj = RwHandles.cmdActionIdField.get(rwCommand);
+            Object actionIdObj = CommandHandles.cmdActionIdField.get(rwCommand);
             if (actionIdObj != null) {
-                Object rawStr = RwHandles.actionIdValueMethod.invoke(actionIdObj);
+                Object rawStr = CommandHandles.actionIdValueMethod.invoke(actionIdObj);
                 actionId = rawStr != null ? TasCommand.normalizeActionId(rawStr.toString()) : null;
             }
 
             Float actionX = null;
             Float actionY = null;
-            Object actionPosObj = RwHandles.cmdActionPosField.get(rwCommand);
+            Object actionPosObj = CommandHandles.cmdActionPosField.get(rwCommand);
             if (actionPosObj != null) {
-                actionX = Float.valueOf(RwHandles.pointFXField.getFloat(actionPosObj));
-                actionY = Float.valueOf(RwHandles.pointFYField.getFloat(actionPosObj));
+                actionX = Float.valueOf(CommandHandles.pointFXField.getFloat(actionPosObj));
+                actionY = Float.valueOf(CommandHandles.pointFYField.getFloat(actionPosObj));
             }
 
             long actionTargetUnitId = -1L;
-            Object actionTargetObj = RwHandles.cmdActionTargetUnitField.get(rwCommand);
+            Object actionTargetObj = CommandHandles.cmdActionTargetUnitField.get(rwCommand);
             if (actionTargetObj != null) {
-                actionTargetUnitId = RwHandles.gameObjectIdField.getLong(actionTargetObj);
+                actionTargetUnitId = CommandHandles.gameObjectIdField.getLong(actionTargetObj);
             }
 
             String attackMode = null;
-            Object atkModeObj = RwHandles.cmdAttackModeField.get(rwCommand);
+            Object atkModeObj = CommandHandles.cmdAttackModeField.get(rwCommand);
             if (atkModeObj instanceof Enum) {
                 attackMode = ((Enum<?>) atkModeObj).name();
             }
 
             Float rallyX = null;
             Float rallyY = null;
-            Object rallyObj = RwHandles.cmdRallyPointField.get(rwCommand);
+            Object rallyObj = CommandHandles.cmdRallyPointField.get(rwCommand);
             if (rallyObj != null) {
-                rallyX = Float.valueOf(RwHandles.pointFXField.getFloat(rallyObj));
-                rallyY = Float.valueOf(RwHandles.pointFYField.getFloat(rallyObj));
+                rallyX = Float.valueOf(CommandHandles.pointFXField.getFloat(rallyObj));
+                rallyY = Float.valueOf(CommandHandles.pointFYField.getFloat(rallyObj));
             }
 
             return new TasCommand(
@@ -185,16 +210,16 @@ final class CommandBridge {
                     attackMode,
                     rallyX,
                     rallyY,
-                    RwHandles.cmdStopField.getBoolean(rwCommand),
-                    RwHandles.cmdAddToQueueField.getBoolean(rwCommand),
-                    RwHandles.cmdReplaceActiveField.getBoolean(rwCommand),
-                    RwHandles.cmdStopOrUndoField.getBoolean(rwCommand),
-                    RwHandles.cmdDedupWaypointField.getBoolean(rwCommand),
-                    RwHandles.cmdSharedMaskField.getShort(rwCommand),
-                    RwHandles.cmdIsSystemField.getBoolean(rwCommand),
-                    RwHandles.cmdSysStepRateField.getFloat(rwCommand),
-                    RwHandles.cmdSysFloatTField.getFloat(rwCommand),
-                    RwHandles.cmdSysActionField.getInt(rwCommand));
+                    CommandHandles.cmdStopField.getBoolean(rwCommand),
+                    CommandHandles.cmdAddToQueueField.getBoolean(rwCommand),
+                    CommandHandles.cmdReplaceActiveField.getBoolean(rwCommand),
+                    CommandHandles.cmdStopOrUndoField.getBoolean(rwCommand),
+                    CommandHandles.cmdDedupWaypointField.getBoolean(rwCommand),
+                    CommandHandles.cmdSharedMaskField.getShort(rwCommand),
+                    CommandHandles.cmdIsSystemField.getBoolean(rwCommand),
+                    CommandHandles.cmdSysStepRateField.getFloat(rwCommand),
+                    CommandHandles.cmdSysFloatTField.getFloat(rwCommand),
+                    CommandHandles.cmdSysActionField.getInt(rwCommand));
         } catch (Throwable t) {
             TasLogger.error("Failed to capture RW Command", t);
             return null;
@@ -203,17 +228,17 @@ final class CommandBridge {
 
     private static long[] extractCommandUnitIds(Object rwCommand) throws Throwable {
         List<Long> idList = new ArrayList<Long>();
-        Object refsObj = RwHandles.cmdUnitRefsField.get(rwCommand);
+        Object refsObj = CommandHandles.cmdUnitRefsField.get(rwCommand);
         if (refsObj instanceof List) {
             List<?> refs = (List<?>) refsObj;
             for (int i = 0; i < refs.size(); i++) {
                 Object u = refs.get(i);
                 if (u != null) {
-                    idList.add(Long.valueOf(RwHandles.gameObjectIdField.getLong(u)));
+                    idList.add(Long.valueOf(CommandHandles.gameObjectIdField.getLong(u)));
                 }
             }
         }
-        Object idsObj = RwHandles.cmdUnitIdsField.get(rwCommand);
+        Object idsObj = CommandHandles.cmdUnitIdsField.get(rwCommand);
         if (idsObj instanceof List) {
             List<?> ids = (List<?>) idsObj;
             for (int i = 0; i < ids.size(); i++) {
@@ -231,70 +256,74 @@ final class CommandBridge {
     }
 
     static TasWaypoint captureWaypoint(Object wpObj) throws Throwable {
-        Object typeObj = RwHandles.wpTypeField.get(wpObj);
+        Object typeObj = CommandHandles.wpTypeField.get(wpObj);
         String typeName = (typeObj instanceof Enum) ? ((Enum<?>) typeObj).name() : "move";
 
         String buildType = null;
-        Object buildTypeObj = RwHandles.wpBuildTypeField.get(wpObj);
+        Object buildTypeObj = CommandHandles.wpBuildTypeField.get(wpObj);
         if (buildTypeObj != null) {
-            Object idStr = RwHandles.unitTypeIdMethod.invoke(buildTypeObj);
+            Object idStr = CommandHandles.unitTypeIdMethod.invoke(buildTypeObj);
             buildType = idStr != null ? idStr.toString() : null;
         }
 
-        long targetUnitId = RwHandles.wpTargetIdField.getLong(wpObj);
+        long targetUnitId = CommandHandles.wpTargetIdField.getLong(wpObj);
         if (targetUnitId == -1L) {
-            Object targetUnitObj = RwHandles.wpTargetUnitField.get(wpObj);
+            Object targetUnitObj = CommandHandles.wpTargetUnitField.get(wpObj);
             if (targetUnitObj != null) {
-                targetUnitId = RwHandles.gameObjectIdField.getLong(targetUnitObj);
+                targetUnitId = CommandHandles.gameObjectIdField.getLong(targetUnitObj);
             }
         }
 
         String wpActionId = null;
-        Object wpActionObj = RwHandles.wpActionIdField.get(wpObj);
+        Object wpActionObj = CommandHandles.wpActionIdField.get(wpObj);
         if (wpActionObj != null) {
-            Object raw = RwHandles.actionIdValueMethod.invoke(wpActionObj);
+            Object raw = CommandHandles.actionIdValueMethod.invoke(wpActionObj);
             wpActionId = raw != null ? TasCommand.normalizeActionId(raw.toString()) : null;
         }
 
         return new TasWaypoint(
                 typeName,
                 buildType,
-                RwHandles.wpBuildQueueField.getInt(wpObj),
-                RwHandles.wpXField.getFloat(wpObj),
-                RwHandles.wpYField.getFloat(wpObj),
+                CommandHandles.wpBuildQueueField.getInt(wpObj),
+                CommandHandles.wpXField.getFloat(wpObj),
+                CommandHandles.wpYField.getFloat(wpObj),
                 targetUnitId,
-                RwHandles.wpForceField.getBoolean(wpObj),
-                RwHandles.wpExtraXField.getFloat(wpObj),
-                RwHandles.wpExtraYField.getFloat(wpObj),
-                RwHandles.wpFlagMField.getBoolean(wpObj),
-                RwHandles.wpAddedByActionField.getBoolean(wpObj),
+                CommandHandles.wpForceField.getBoolean(wpObj),
+                CommandHandles.wpExtraXField.getFloat(wpObj),
+                CommandHandles.wpExtraYField.getFloat(wpObj),
+                CommandHandles.wpFlagMField.getBoolean(wpObj),
+                CommandHandles.wpAddedByActionField.getBoolean(wpObj),
                 wpActionId);
     }
 
     @SuppressWarnings("unchecked")
-    static Object buildEngineCommand(Object engine, TasCommand cmd) {
-        if (engine == null || cmd == null || !RwHandles.initialized) {
+    static Object buildEngineCommand(SingleplayerSessionGuard guard, Object engine, TasCommand cmd) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || cmd == null
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return null;
         }
         try {
-            Object cmdCtrl = RwHandles.cmdControllerField.get(engine);
+            Object cmdCtrl = CoreHandles.cmdControllerField.get(engine);
             if (cmdCtrl == null) {
                 return null;
             }
-            Object rwCmd = RwHandles.cmdCreateEmptyMethod.invoke(cmdCtrl);
-            Object team = RwHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(cmd.teamId));
+            Object rwCmd = CommandHandles.cmdCreateEmptyMethod.invoke(cmdCtrl);
+            Object team = CoreHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(cmd.teamId));
             if (team == null) {
-                team = RwHandles.playerTeamField.get(engine);
+                team = CoreHandles.playerTeamField.get(engine);
             }
-            RwHandles.cmdTeamField.set(rwCmd, team);
-            RwHandles.cmdIssuedIgtField.setInt(rwCmd, RwHandles.igtMsField.getInt(engine));
+            CommandHandles.cmdTeamField.set(rwCmd, team);
+            CommandHandles.cmdIssuedIgtField.setInt(rwCmd, CoreHandles.igtMsField.getInt(engine));
 
             if (cmd.commandingPlayerId != null) {
-                Object playerTeam = RwHandles.teamGetByIdMethod.invoke(null, cmd.commandingPlayerId);
-                RwHandles.cmdPlayerField.set(rwCmd, playerTeam);
+                Object playerTeam = CoreHandles.teamGetByIdMethod.invoke(null, cmd.commandingPlayerId);
+                CommandHandles.cmdPlayerField.set(rwCmd, playerTeam);
             }
 
-            List<Object> unitIdList = (List<Object>) RwHandles.cmdUnitIdsField.get(rwCmd);
+            List<Object> unitIdList = (List<Object>) CommandHandles.cmdUnitIdsField.get(rwCmd);
             if (unitIdList != null && cmd.unitIds.length > 0) {
                 for (long uid : cmd.unitIds) {
                     unitIdList.add(Long.valueOf(uid));
@@ -302,51 +331,53 @@ final class CommandBridge {
             }
 
             if (cmd.waypoint != null) {
-                RwHandles.cmdWaypointField.set(rwCmd, buildEngineWaypoint(cmd.waypoint));
+                CommandHandles.cmdWaypointField.set(rwCmd, buildEngineWaypoint(cmd.waypoint));
             }
 
             if (cmd.actionId != null) {
-                Object aid = RwHandles.actionIdOfMethod.invoke(null, cmd.actionId);
-                RwHandles.cmdActionIdField.set(rwCmd, aid);
+                Object aid = CommandHandles.actionIdOfMethod.invoke(null, cmd.actionId);
+                CommandHandles.cmdActionIdField.set(rwCmd, aid);
             } else {
-                RwHandles.cmdActionIdField.set(rwCmd, RwHandles.actionEmptyField.get(null));
+                CommandHandles.cmdActionIdField.set(rwCmd, CommandHandles.actionEmptyField.get(null));
             }
 
             if (cmd.actionX != null && cmd.actionY != null) {
-                RwHandles.cmdActionPosField.set(rwCmd, RwHandles.pointFCtor.newInstance(cmd.actionX, cmd.actionY));
+                CommandHandles.cmdActionPosField.set(
+                        rwCmd, CommandHandles.pointFCtor.newInstance(cmd.actionX, cmd.actionY));
             }
 
             if (cmd.actionTargetUnitId >= 0L) {
-                Object targetUnit = RwHandles.gameObjectFindUnitMethod.invoke(
+                Object targetUnit = CommandHandles.gameObjectFindUnitMethod.invoke(
                         null, Long.valueOf(cmd.actionTargetUnitId), Boolean.TRUE);
-                RwHandles.cmdActionTargetUnitField.set(rwCmd, targetUnit);
+                CommandHandles.cmdActionTargetUnitField.set(rwCmd, targetUnit);
             }
 
-            if (cmd.attackMode != null && RwHandles.attackModeByName != null) {
-                RwHandles.cmdAttackModeField.set(rwCmd, RwHandles.attackModeByName.get(cmd.attackMode));
+            if (cmd.attackMode != null && CommandHandles.attackModeByName != null) {
+                CommandHandles.cmdAttackModeField.set(rwCmd, CommandHandles.attackModeByName.get(cmd.attackMode));
             }
 
             if (cmd.rallyX != null && cmd.rallyY != null) {
-                RwHandles.cmdRallyPointField.set(rwCmd, RwHandles.pointFCtor.newInstance(cmd.rallyX, cmd.rallyY));
+                CommandHandles.cmdRallyPointField.set(
+                        rwCmd, CommandHandles.pointFCtor.newInstance(cmd.rallyX, cmd.rallyY));
             }
 
-            RwHandles.cmdStopField.setBoolean(rwCmd, cmd.stop);
-            RwHandles.cmdAddToQueueField.setBoolean(rwCmd, cmd.addToQueue);
-            RwHandles.cmdReplaceActiveField.setBoolean(rwCmd, cmd.replaceActive);
-            RwHandles.cmdStopOrUndoField.setBoolean(rwCmd, cmd.stopOrUndo);
-            RwHandles.cmdDedupWaypointField.setBoolean(rwCmd, cmd.dedupWaypoint);
+            CommandHandles.cmdStopField.setBoolean(rwCmd, cmd.stop);
+            CommandHandles.cmdAddToQueueField.setBoolean(rwCmd, cmd.addToQueue);
+            CommandHandles.cmdReplaceActiveField.setBoolean(rwCmd, cmd.replaceActive);
+            CommandHandles.cmdStopOrUndoField.setBoolean(rwCmd, cmd.stopOrUndo);
+            CommandHandles.cmdDedupWaypointField.setBoolean(rwCmd, cmd.dedupWaypoint);
 
             if (cmd.sharedControlMask != 0) {
-                RwHandles.cmdSharedMaskField.setShort(rwCmd, cmd.sharedControlMask);
+                CommandHandles.cmdSharedMaskField.setShort(rwCmd, cmd.sharedControlMask);
             } else {
-                RwHandles.cmdPrepareServerMethod.invoke(rwCmd);
+                CommandHandles.cmdPrepareServerMethod.invoke(rwCmd);
             }
 
-            RwHandles.cmdIsSystemField.setBoolean(rwCmd, cmd.systemCommand);
+            CommandHandles.cmdIsSystemField.setBoolean(rwCmd, cmd.systemCommand);
             if (cmd.systemCommand) {
-                RwHandles.cmdSysStepRateField.setFloat(rwCmd, cmd.systemStepRate);
-                RwHandles.cmdSysFloatTField.setFloat(rwCmd, cmd.systemFloatT);
-                RwHandles.cmdSysActionField.setInt(rwCmd, cmd.systemAction);
+                CommandHandles.cmdSysStepRateField.setFloat(rwCmd, cmd.systemStepRate);
+                CommandHandles.cmdSysFloatTField.setFloat(rwCmd, cmd.systemFloatT);
+                CommandHandles.cmdSysActionField.setInt(rwCmd, cmd.systemAction);
             }
             return rwCmd;
         } catch (Throwable t) {
@@ -356,44 +387,47 @@ final class CommandBridge {
     }
 
     private static Object buildEngineWaypoint(TasWaypoint wp) throws Throwable {
-        Object rwWp = RwHandles.waypointCtor.newInstance();
-        Object wpType = RwHandles.waypointTypeByName != null ? RwHandles.waypointTypeByName.get(wp.type) : null;
-        if (wpType == null && RwHandles.waypointTypeByName != null) {
-            wpType = RwHandles.waypointTypeByName.get("move");
+        Object rwWp = CommandHandles.waypointCtor.newInstance();
+        Object wpType = CommandHandles.waypointTypeByName != null
+                ? CommandHandles.waypointTypeByName.get(wp.type)
+                : null;
+        if (wpType == null && CommandHandles.waypointTypeByName != null) {
+            wpType = CommandHandles.waypointTypeByName.get("move");
         }
-        RwHandles.wpTypeField.set(rwWp, wpType);
+        CommandHandles.wpTypeField.set(rwWp, wpType);
         if (wp.buildType != null) {
-            Object unitType = RwHandles.unitTypeByNameMethod.invoke(null, wp.buildType);
+            Object unitType = CommandHandles.unitTypeByNameMethod.invoke(null, wp.buildType);
             if (unitType == null) {
                 TasLogger.warn("Could not resolve build UnitType '" + wp.buildType + "' while building waypoint.");
             }
-            RwHandles.wpBuildTypeField.set(rwWp, unitType);
+            CommandHandles.wpBuildTypeField.set(rwWp, unitType);
         }
-        RwHandles.wpBuildQueueField.setInt(rwWp, wp.buildQueueIndex);
-        RwHandles.wpXField.setFloat(rwWp, wp.x);
-        RwHandles.wpYField.setFloat(rwWp, wp.y);
-        RwHandles.wpTargetIdField.setLong(rwWp, wp.targetUnitId);
-        RwHandles.wpTargetUnitField.set(rwWp, null);
-        RwHandles.wpForceField.setBoolean(rwWp, wp.forceHighPriority);
-        RwHandles.wpExtraXField.setFloat(rwWp, wp.extraX);
-        RwHandles.wpExtraYField.setFloat(rwWp, wp.extraY);
-        RwHandles.wpFlagMField.setBoolean(rwWp, wp.flagM);
-        RwHandles.wpAddedByActionField.setBoolean(rwWp, wp.addedByAction);
+        CommandHandles.wpBuildQueueField.setInt(rwWp, wp.buildQueueIndex);
+        CommandHandles.wpXField.setFloat(rwWp, wp.x);
+        CommandHandles.wpYField.setFloat(rwWp, wp.y);
+        CommandHandles.wpTargetIdField.setLong(rwWp, wp.targetUnitId);
+        CommandHandles.wpTargetUnitField.set(rwWp, null);
+        CommandHandles.wpForceField.setBoolean(rwWp, wp.forceHighPriority);
+        CommandHandles.wpExtraXField.setFloat(rwWp, wp.extraX);
+        CommandHandles.wpExtraYField.setFloat(rwWp, wp.extraY);
+        CommandHandles.wpFlagMField.setBoolean(rwWp, wp.flagM);
+        CommandHandles.wpAddedByActionField.setBoolean(rwWp, wp.addedByAction);
         if (wp.waypointActionId != null) {
-            RwHandles.wpActionIdField.set(rwWp, RwHandles.actionIdOfMethod.invoke(null, wp.waypointActionId));
+            CommandHandles.wpActionIdField.set(
+                    rwWp, CommandHandles.actionIdOfMethod.invoke(null, wp.waypointActionId));
         }
         return rwWp;
     }
 
-    static boolean enqueuePlayerCommand(Object engine, TasCommand cmd) {
-        if (!EngineBridge.isInTasEligibleMatch(engine)) {
+    static boolean enqueuePlayerCommand(SingleplayerSessionGuard guard, Object engine, TasCommand cmd) {
+        if (guard == null || !guard.isForEngine(engine) || cmd == null || !CommandHandles.isReady()) {
             return false;
         }
-        List<Object> pending = getPendingCommandList(engine);
+        List<Object> pending = getPendingCommandList(guard, engine);
         if (pending == null) {
             return false;
         }
-        Object rwCmd = buildEngineCommand(engine, cmd);
+        Object rwCmd = buildEngineCommand(guard, engine, cmd);
         if (rwCmd == null) {
             return false;
         }
@@ -401,13 +435,33 @@ final class CommandBridge {
         return true;
     }
 
-    static List<UnitTracker.LiveUnitInfo> listLiveUnits(Object engine) {
+    static int getLiveUnitCount(SingleplayerSessionGuard guard, Object engine) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()
+                || !CoreHandles.gameEngineClass.isInstance(engine)) {
+            return 0;
+        }
+        try {
+            Object liveObj = CommandHandles.unitLiveListField.get(null);
+            return (liveObj instanceof List) ? ((List<?>) liveObj).size() : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    static List<UnitTracker.LiveUnitInfo> listLiveUnits(SingleplayerSessionGuard guard, Object engine) {
         List<UnitTracker.LiveUnitInfo> out = new ArrayList<UnitTracker.LiveUnitInfo>();
-        if (!RwHandles.initialized || engine == null || !RwHandles.gameEngineClass.isInstance(engine)) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()
+                || !CoreHandles.gameEngineClass.isInstance(engine)) {
             return out;
         }
         try {
-            Object liveObj = RwHandles.unitLiveListField.get(null);
+            Object liveObj = CommandHandles.unitLiveListField.get(null);
             if (!(liveObj instanceof List)) {
                 return out;
             }
@@ -415,28 +469,28 @@ final class CommandBridge {
             int n = liveList.size();
             for (int i = 0; i < n; i++) {
                 Object u = liveList.get(i);
-                if (u == null || !RwHandles.unitClass.isInstance(u)) {
+                if (u == null || !CommandHandles.unitClass.isInstance(u)) {
                     continue;
                 }
-                if (RwHandles.unitIsDeadField.getBoolean(u) || RwHandles.treeClass.isInstance(u)) {
+                if (CommandHandles.unitIsDeadField.getBoolean(u) || CommandHandles.treeClass.isInstance(u)) {
                     continue;
                 }
-                long id = RwHandles.gameObjectIdField.getLong(u);
-                float x = RwHandles.gameObjectXField.getFloat(u);
-                float y = RwHandles.gameObjectYField.getFloat(u);
-                Object team = RwHandles.unitTeamField.get(u);
-                int teamId = team != null ? RwHandles.teamIdField.getInt(team) : -1;
-                Object typeObj = RwHandles.unitGetTypeMethod.invoke(u);
+                long id = CommandHandles.gameObjectIdField.getLong(u);
+                float x = CommandHandles.gameObjectXField.getFloat(u);
+                float y = CommandHandles.gameObjectYField.getFloat(u);
+                Object team = CommandHandles.unitTeamField.get(u);
+                int teamId = team != null ? CoreHandles.teamIdField.getInt(team) : -1;
+                Object typeObj = CommandHandles.unitGetTypeMethod.invoke(u);
                 String typeName = "unknown";
                 if (typeObj != null) {
-                    Object s = RwHandles.unitTypeIdMethod.invoke(typeObj);
+                    Object s = CommandHandles.unitTypeIdMethod.invoke(typeObj);
                     if (s != null) {
                         typeName = s.toString();
                     }
                 }
-                boolean orderable = RwHandles.orderableUnitClass.isInstance(u);
-                boolean building = Boolean.TRUE.equals(RwHandles.unitIsBuildingMethod.invoke(u));
-                boolean cannotOrder = Boolean.TRUE.equals(RwHandles.unitCannotBeOrderedMethod.invoke(u));
+                boolean orderable = CommandHandles.orderableUnitClass.isInstance(u);
+                boolean building = Boolean.TRUE.equals(CommandHandles.unitIsBuildingMethod.invoke(u));
+                boolean cannotOrder = Boolean.TRUE.equals(CommandHandles.unitCannotBeOrderedMethod.invoke(u));
                 out.add(new UnitTracker.LiveUnitInfo(id, typeName, teamId, x, y, orderable, building, cannotOrder));
             }
         } catch (Throwable t) {
@@ -445,17 +499,17 @@ final class CommandBridge {
         return out;
     }
 
-    static List<String> listAvailableActionIds(long unitId) {
+    static List<String> listAvailableActionIds(SingleplayerSessionGuard guard, Object engine, long unitId) {
         List<String> ids = new ArrayList<String>();
-        if (!RwHandles.initialized) {
+        if (guard == null || !guard.isForEngine(engine) || !CommandHandles.isReady()) {
             return ids;
         }
         try {
-            Object unit = RwHandles.gameObjectFindUnitMethod.invoke(null, Long.valueOf(unitId), Boolean.TRUE);
+            Object unit = CommandHandles.gameObjectFindUnitMethod.invoke(null, Long.valueOf(unitId), Boolean.TRUE);
             if (unit == null) {
                 return ids;
             }
-            Object actionsObj = RwHandles.unitGetActionsMethod.invoke(unit);
+            Object actionsObj = CommandHandles.unitGetActionsMethod.invoke(unit);
             if (actionsObj instanceof List) {
                 List<?> actions = (List<?>) actionsObj;
                 for (int i = 0; i < actions.size(); i++) {
@@ -463,12 +517,13 @@ final class CommandBridge {
                     if (act == null) {
                         continue;
                     }
-                    if (!Boolean.TRUE.equals(RwHandles.actionIsAvailableMethod.invoke(act, unit, Boolean.FALSE))) {
+                    if (!Boolean.TRUE.equals(
+                            CommandHandles.actionIsAvailableMethod.invoke(act, unit, Boolean.FALSE))) {
                         continue;
                     }
-                    Object aid = RwHandles.actionGetIdMethod.invoke(act);
+                    Object aid = CommandHandles.actionGetIdMethod.invoke(act);
                     if (aid != null) {
-                        Object raw = RwHandles.actionIdValueMethod.invoke(aid);
+                        Object raw = CommandHandles.actionIdValueMethod.invoke(aid);
                         String norm = raw != null ? TasCommand.normalizeActionId(raw.toString()) : null;
                         if (norm != null) {
                             ids.add(norm);
@@ -488,11 +543,11 @@ final class CommandBridge {
     }
 
     static String getDetectedRwVersionString(Object engine) {
-        if (engine == null || !RwHandles.initialized) {
+        if (engine == null || !CoreHandles.isReady()) {
             return null;
         }
         try {
-            Object v = RwHandles.engineVersionStrMethod.invoke(engine);
+            Object v = CoreHandles.engineVersionStrMethod.invoke(engine);
             return v != null ? v.toString() : null;
         } catch (Throwable t) {
             return null;
@@ -500,11 +555,11 @@ final class CommandBridge {
     }
 
     static int getDetectedGameCode(Object engine) {
-        if (engine == null || !RwHandles.initialized) {
+        if (engine == null || !CoreHandles.isReady()) {
             return -1;
         }
         try {
-            Object v = RwHandles.engineGameCodeMethod.invoke(engine, Boolean.TRUE);
+            Object v = CoreHandles.engineGameCodeMethod.invoke(engine, Boolean.TRUE);
             return v instanceof Number ? ((Number) v).intValue() : -1;
         } catch (Throwable t) {
             return -1;
@@ -512,11 +567,11 @@ final class CommandBridge {
     }
 
     static String getGameModeName(Object engine) {
-        if (engine == null || !RwHandles.initialized) {
+        if (engine == null || !CoreHandles.isReady()) {
             return "campaign";
         }
         try {
-            Object mission = RwHandles.missionEngineField.get(engine);
+            Object mission = CoreHandles.missionEngineField.get(engine);
             return mission != null ? "campaign" : "skirmish";
         } catch (Throwable t) {
             return "campaign";
@@ -524,12 +579,12 @@ final class CommandBridge {
     }
 
     static int getSettingsAiDifficulty(Object engine) {
-        if (engine == null || !RwHandles.initialized) {
+        if (engine == null || !CoreHandles.isReady()) {
             return 0;
         }
         try {
-            Object settings = RwHandles.settingsField.get(engine);
-            return settings != null ? RwHandles.settingsAiDifficultyField.getInt(settings) : 0;
+            Object settings = CoreHandles.settingsField.get(engine);
+            return settings != null ? CoreHandles.settingsAiDifficultyField.getInt(settings) : 0;
         } catch (Throwable t) {
             return 0;
         }
@@ -537,15 +592,15 @@ final class CommandBridge {
 
     static List<MovieHeader.ModEntry> getEnabledMods(Object engine) {
         List<MovieHeader.ModEntry> result = new ArrayList<MovieHeader.ModEntry>();
-        if (engine == null || !RwHandles.initialized) {
+        if (engine == null || !CoreHandles.isReady() || !CommandHandles.isReady()) {
             return result;
         }
         try {
-            Object modEngine = RwHandles.modEngineField.get(engine);
+            Object modEngine = CoreHandles.modEngineField.get(engine);
             if (modEngine == null) {
                 return result;
             }
-            Object enabledObj = RwHandles.modGetEnabledMethod.invoke(modEngine);
+            Object enabledObj = CommandHandles.modGetEnabledMethod.invoke(modEngine);
             if (enabledObj instanceof List) {
                 List<?> enabled = (List<?>) enabledObj;
                 for (int i = 0; i < enabled.size(); i++) {
@@ -553,9 +608,9 @@ final class CommandBridge {
                     if (info == null) {
                         continue;
                     }
-                    Object nameObj = RwHandles.modInfoGetNameMethod.invoke(info);
-                    Object idObj = RwHandles.modInfoIdField.get(info);
-                    int hash = ((Integer) RwHandles.modInfoGetHashMethod.invoke(info)).intValue();
+                    Object nameObj = CommandHandles.modInfoGetNameMethod.invoke(info);
+                    Object idObj = CommandHandles.modInfoIdField.get(info);
+                    int hash = ((Integer) CommandHandles.modInfoGetHashMethod.invoke(info)).intValue();
                     result.add(new MovieHeader.ModEntry(
                             idObj != null ? idObj.toString() : "",
                             nameObj != null ? nameObj.toString() : "",
@@ -569,7 +624,7 @@ final class CommandBridge {
     }
 
     static String computeMapResourceSha256(Object engine) {
-        if (engine == null || !RwHandles.initialized) {
+        if (engine == null || !CoreHandles.isReady()) {
             return "";
         }
         String mapPath = EngineBridge.getMapPath(engine);

@@ -25,6 +25,7 @@ public final class GreenzoneBuffer {
     private final long maxMemoryBytes;
     private final NavigableMap<Integer, Savestate> snapshots = new TreeMap<Integer, Savestate>();
     private long totalBytes;
+    private long version;
 
     public GreenzoneBuffer(int snapshotIntervalTicks, int maxSnapshots, long maxMemoryBytes) {
         this.snapshotIntervalTicks = Math.max(0, snapshotIntervalTicks);
@@ -83,6 +84,7 @@ public final class GreenzoneBuffer {
         if (totalBytes < 0L) {
             recomputeTotalBytes();
         }
+        version++;
     }
 
     public synchronized Savestate getExact(int tick) {
@@ -130,12 +132,19 @@ public final class GreenzoneBuffer {
         if (totalBytes < 0L) {
             recomputeTotalBytes();
         }
+        if (removed > 0) {
+            version++;
+        }
         return removed;
     }
 
     public synchronized void clear() {
+        boolean hadEntries = !snapshots.isEmpty();
         snapshots.clear();
         totalBytes = 0L;
+        if (hadEntries) {
+            version++;
+        }
     }
 
     public synchronized int size() {
@@ -144,6 +153,11 @@ public final class GreenzoneBuffer {
 
     public synchronized long getTotalBytes() {
         return totalBytes;
+    }
+
+    /** Monotonic revision counter incremented whenever the Greenzone snapshot set changes. */
+    public synchronized long getVersion() {
+        return version;
     }
 
     public synchronized int getOldestTick() {

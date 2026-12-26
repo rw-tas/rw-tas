@@ -575,13 +575,60 @@ def main() -> int:
             f"Expected empty units/checkpoints after clearUnits/clearCheckpoints: {mv_after_clear}"
         )
 
+        # 15. v1.3.2 Hardening: greenzone.version diet, movie.revision, control.setTrialMode, & strict Origin policy
+        st_v132 = client.get_state()
+        gz_v132 = st_v132["greenzone"]
+        assert "version" in gz_v132 and isinstance(gz_v132["version"], int), f"Missing greenzone.version: {gz_v132}"
+        assert "ticks" in gz_v132, f"Default state.get should include greenzone.ticks: {gz_v132}"
+        gz_ver = int(gz_v132["version"])
+        st_diet = client.get_state(known_greenzone_version=gz_ver)
+        assert "ticks" not in st_diet["greenzone"], f"Expected omitted greenzone.ticks for known version {gz_ver}: {st_diet['greenzone']}"
+        st_no_ticks = client.get_state(include_greenzone_ticks=False)
+        assert "ticks" not in st_no_ticks["greenzone"], f"Expected omitted greenzone.ticks when disabled: {st_no_ticks['greenzone']}"
+
+        rev_before = int(st_v132["movie"]["revision"])
+        client.replace_all_commands(orig_cmds, increment_rerecord=False, auto_resync=False)
+        rev_after = int(client.get_state()["movie"]["revision"])
+        assert rev_after > rev_before, f"Expected movie.revision to advance: before={rev_before}, after={rev_after}"
+
+        tm_on = client.set_trial_mode(True)
+        assert tm_on.get("ok") is True and tm_on.get("trialMode") is True, f"Bad setTrialMode(True): {tm_on}"
+        assert client.get_state().get("trialMode") is True, "Expected state.trialMode=True"
+        tm_off = client.set_trial_mode(False)
+        assert tm_off.get("ok") is True and tm_off.get("trialMode") is False, f"Bad setTrialMode(False): {tm_off}"
+        assert client.get_state().get("trialMode") is False, "Expected state.trialMode=False"
+
+        import socket as _socket
+
+        def _probe_origin(origin_header: str) -> str:
+            with _socket.create_connection((client.host, client.port), timeout=5.0) as raw_sock:
+                req = (
+                    f"GET / HTTP/1.1\r\n"
+                    f"Host: {client.host}:{client.port}\r\n"
+                    f"Upgrade: websocket\r\n"
+                    f"Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    f"Sec-WebSocket-Version: 13\r\n"
+                    f"Origin: {origin_header}\r\n\r\n"
+                )
+                raw_sock.sendall(req.encode("ascii"))
+                return raw_sock.recv(256).decode("latin-1", errors="replace").splitlines()[0]
+
+        r_null = _probe_origin("null")
+        assert "403" in r_null, f"Expected HTTP 403 for Origin: null, got: {r_null}"
+        r_evil = _probe_origin("http://localhost.evil.com")
+        assert "403" in r_evil, f"Expected HTTP 403 for spoofed localhost origin, got: {r_evil}"
+        r_ok_orig = _probe_origin(f"http://127.0.0.1:{client.port}")
+        assert "101" in r_ok_orig, f"Expected HTTP 101 for valid local origin, got: {r_ok_orig}"
+
         print(
             f"[IPC] PASS: Live WebSocket IPC, Memory Watch, Scripting, Slot S/L, Exact-Tick Seek (T143/T83/T143), "
             f"Edit Auto-Resync, Phase 10A Greenzone Preservation (@T65 pinned), Phase 9 Optimizer Sweep "
             f"({opt_res.baseline_score:.1f} -> {opt_res.best.score:.1f}, trials={len(opt_res.trials)}, "
             f"T160={h160_best['combinedSha256'][:12]}), Phase 8 Lint/Remap (999999->{first_unit['id']} symbolic_tag, "
             f"{rpt2.get('checkpointCheckedCount')} CPs verified), v1.1/v1.2.0 Hotkeys/Overlay/Rings/Trails/ReplayImport/Minimap({cols}x{rows})/Sidecar/CrossSeed, "
-            f"& v1.3.0 Intel(ai={len(ai_teams)},trigs={len(trig_list)},pools={len(pools)})/ReactiveCompile({len(r_cmds)} cmds)/SeedHunter(best={hunt_res.best.seed}) 100% bit-exact"
+            f"v1.3.0 Intel(ai={len(ai_teams)},trigs={len(trig_list)},pools={len(pools)})/ReactiveCompile({len(r_cmds)} cmds)/SeedHunter(best={hunt_res.best.seed}), "
+            f"& v1.3.2 GzVer({gz_ver})/MovieRev({rev_after})/TrialMode/StrictOrigin 100% bit-exact"
         )
         return 0
     finally:

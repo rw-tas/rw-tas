@@ -2,11 +2,15 @@ package rwtas.core;
 
 import org.junit.jupiter.api.Test;
 import rwtas.bridge.EngineBridge;
+import rwtas.bridge.SingleplayerSessionGuard;
 import rwtas.determinism.TasRng;
 import rwtas.hooks.EngineHooks;
 import rwtas.hud.HotkeyManager;
+import rwtas.hud.SlickHudOverlay;
+import rwtas.hud.WaypointOverlayRenderer;
 import rwtas.ipc.TasIpcServer;
 import rwtas.ipc.WebSocketCodec;
+import rwtas.mappings.Rw115Mappings;
 import rwtas.movie.MinimalJson;
 import rwtas.movie.MovieHeader;
 import rwtas.movie.MovieMode;
@@ -67,6 +71,53 @@ class MultiplayerLockAndHealthTest {
         // Any connected remote peer socket (activeConnections > 0) even with F=true
         assertTrue(EngineBridge.checkMultiplayerFlags(false, true, false, true, 1));
         assertTrue(EngineBridge.checkMultiplayerFlags(false, false, false, false, 2));
+
+        // Comprehensive 17-flag RW 1.15 NetworkEngine / GameEngine / Steam audit
+        // Baseline offline SP & offline Skirmish (C=true, F=true) MUST stay allowed
+        assertFalse(EngineBridge.checkMultiplayerFlags(
+                false, false, false, false, 0,
+                0, false, false, false, false, false, false, false, false, false, false, false));
+        assertFalse(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, false, false, false, false, false, false));
+
+        // Each newly audited flag MUST independently lock out TAS
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                1, false, false, false, false, false, false, false, false, false, false, false)); // pending packets
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, true, false, false, false, false, false, false, false, false, false, false)); // remote relay flag
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, true, false, false, false, false, false, false, false, false, false)); // proxy controller
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, true, false, false, false, false, false, false, false, false)); // server info
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, true, false, false, false, false, false, false, false)); // client handshake
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, true, false, false, false, false, false, false)); // server ended game
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, true, false, false, false, false, false)); // TCP/UDP/LAN runner
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, false, true, false, false, false, false)); // async join
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, false, false, true, false, false, false)); // remote map stream
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, false, false, false, true, false, false)); // l.M() MP match
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, false, false, false, false, true, false)); // spectator/admin
+        assertTrue(EngineBridge.checkMultiplayerFlags(
+                false, true, false, true, 0,
+                0, false, false, false, false, false, false, false, false, false, false, true)); // Steam lobby/P2P
     }
 
     @Test
@@ -79,20 +130,30 @@ class MultiplayerLockAndHealthTest {
             rt.getTickController().setTurbo(true);
             rt.getTickController().requestStep(10);
             rt.getSavestateManager().requestSaveSlot(0);
+            rt.setTrialMode(true);
+            rt.getUnitTrailBuffer().recordSample(10, Collections.singletonList(
+                    new UnitTrailBuffer.UnitSample(1L, 0, "tank", 10f, 20f, 100f, 100f, true, false)));
             assertTrue(rt.isTasActiveInMatch());
+            assertTrue(rt.isTrialMode());
+            assertTrue(rt.getUnitTrailBuffer().getTotalPoints() > 0);
 
             // Enter multiplayer lock
             rt.disarmForMultiplayer();
             assertTrue(rt.isMultiplayerLocked());
             assertFalse(rt.isTasActiveInMatch());
+            assertFalse(rt.isTrialMode(), "disarmForMultiplayer must reset trialMode=false");
+            assertEquals(0, rt.getUnitTrailBuffer().getTotalPoints(),
+                    "disarmForMultiplayer must clear UnitTrailBuffer");
             assertFalse(rt.getTickController().isPaused());
             assertFalse(rt.getTickController().isTurbo());
             assertEquals(0, rt.getTickController().getPendingSteps());
             assertFalse(rt.getSavestateManager().hasPendingRequest());
 
-            // Cannot re-arm while locked
+            // Cannot re-arm or enable trialMode while locked
             rt.setTasActiveInMatch(true);
             assertFalse(rt.isTasActiveInMatch());
+            rt.setTrialMode(true);
+            assertFalse(rt.isTrialMode(), "setTrialMode(true) must stay false while multiplayerLocked");
 
             // 1) Engine hooks strictly inert while multiplayer locked
             long rngCallsBefore = rt.getTasRng().getCallCount();
@@ -150,9 +211,41 @@ class MultiplayerLockAndHealthTest {
             assertTrue(((List<?>) emptyTriggers.get("triggers")).isEmpty());
             assertTrue(EngineBridge.captureActionCatalog(null, null, null, null).isEmpty());
             assertTrue(EngineBridge.captureUnitAstarPaths(null).isEmpty());
+            assertEquals(0, EngineBridge.getLiveUnitCount(null));
+            assertNull(EngineBridge.verifySingleplayerSession(null));
+
+            // 4) SingleplayerSessionGuard cannot be forged publicly and HUD overlays fail closed on null guard
+            assertEquals(0, SingleplayerSessionGuard.class.getConstructors().length,
+                    "SingleplayerSessionGuard must have NO public constructors");
+            new SlickHudOverlay().renderMatchHud(null, new Object(), new Object(), rt);
+            new WaypointOverlayRenderer().render(
+                    null, new Object(), new Object(), rt, true, 300, true, true, "selected", true);
         } finally {
             rt.clearMultiplayerLock();
             rt.setTasActiveInMatch(false);
+        }
+    }
+
+    @Test
+    void mappingsNeverExposeMultiplayerCommandQueueOrPacketSendSurface() throws Exception {
+        for (java.lang.reflect.Field f : Rw115Mappings.class.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) {
+                continue;
+            }
+            String name = f.getName();
+            String val = (String) f.get(null);
+            if (name.startsWith("FIELD_CMD_PENDING")) {
+                assertFalse("d".equals(val), "Must NEVER bind CommandController.d (MP outgoing queue)");
+                assertFalse("c".equals(val), "Must NEVER bind CommandController.c (MP incoming queue)");
+            }
+            if (name.startsWith("METHOD_CMD_")) {
+                assertFalse("e".equals(val), "Must NEVER bind CommandController.e (MP dispatch)");
+            }
+            if (name.startsWith("METHOD_NET_")) {
+                assertTrue(
+                        "METHOD_NET_STEP_RATE".equals(name) || "METHOD_NET_SET_STEP_RATE".equals(name),
+                        "NetworkEngine must NEVER bind packet/command send methods: " + name);
+            }
         }
     }
 
@@ -291,7 +384,8 @@ class MultiplayerLockAndHealthTest {
             String[] blockedMethods = new String[]{
                     "telemetry.subscribe",
                     "control.pause", "control.resume", "control.togglePause",
-                    "control.step", "control.setSpeed", "control.setTurbo", "control.dismissModal",
+                    "control.step", "control.setSpeed", "control.setTurbo", "control.setTrialMode",
+                    "control.dismissModal",
                     "savestate.saveSlot", "savestate.loadSlot", "savestate.rewindGreenzone",
                     "savestate.rewindTickZero", "savestate.loadGreenzoneTick", "savestate.captureGreenzone",
                     "memory.units", "memory.teams", "memory.map", "memory.trails",
@@ -347,13 +441,16 @@ class MultiplayerLockAndHealthTest {
         assertTrue(health.isHealthy());
         assertTrue(health.getSummary().contains("OK (RW 1.15, code 176)"));
 
-        // Simulate incompatible RW 1.16 binary
+        // Simulate incompatible RW 1.16 binary + degraded subsystem/handle
         HookHealth bad = new HookHealth();
         bad.recordBridgeInit(false, "NoSuchFieldException: bx");
+        bad.recordSubsystemHealth("IntelHandles", false, "NoSuchFieldException: foo");
+        bad.recordDegradedHandle("SidecarHandles.hoverTankPhase", "NoSuchFieldException: c");
         bad.recordDetectedEngineVersion("1.16", 180);
         bad.recordHookCount("GameLogic.spStep", 0, 1);
         bad.recordHookCount("Projectile.cosmeticTimers", 1, 2);
         bad.recordTransformError("com/example/Broken", new IllegalStateException("bad frame"));
+        bad.recordCustomUnitClass();
         for (int i = 0; i < 6; i++) {
             bad.recordAiClass(0);
         }
@@ -361,8 +458,8 @@ class MultiplayerLockAndHealthTest {
         assertFalse(bad.isHealthy());
         assertTrue(bad.hasWarnings());
         List<String> warnings = bad.evaluateWarnings();
-        assertEquals(7, warnings.size());
-        assertTrue(bad.getSummary().startsWith("INCOMPATIBLE (7 warnings):"));
+        assertEquals(9, warnings.size());
+        assertTrue(bad.getSummary().startsWith("INCOMPATIBLE (9 warnings):"));
         bad.logLoudWarningIfUnhealthy();
 
         Map<String, Object> map = bad.toTelemetryMap();
@@ -372,9 +469,14 @@ class MultiplayerLockAndHealthTest {
         assertEquals("1.16", map.get("detectedVersion"));
         assertEquals(180, ((Number) map.get("detectedGameCode")).intValue());
         assertEquals(Boolean.FALSE, map.get("bridgeInitialized"));
+        Map<String, Object> hookCounts = MinimalJson.getObject(map, "hookCounts");
+        assertNotNull(hookCounts);
+        assertEquals(1, ((Number) hookCounts.get("customUnitClassesTransformed")).intValue());
+        assertNotNull(MinimalJson.getObject(map, "degradedHandles"));
+        assertNotNull(MinimalJson.getObject(map, "degradedSubsystems"));
         List<Object> warnArr = MinimalJson.getArray(map, "warnings");
         assertNotNull(warnArr);
-        assertEquals(7, warnArr.size());
+        assertEquals(9, warnArr.size());
     }
 
     private static void performHandshake(InputStream in, OutputStream out, int port) throws IOException {

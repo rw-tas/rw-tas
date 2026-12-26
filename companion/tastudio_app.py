@@ -11,6 +11,7 @@ import threading
 import time
 import tkinter as tk
 from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
@@ -23,6 +24,11 @@ from .launcher import (
     launch_rusted_warfare,
     load_launcher_config,
     save_launcher_config,
+)
+from .logging_setup import (
+    close_companion_logging,
+    configure_companion_logging,
+    get_companion_logger,
 )
 from .optimizer import OptimizationResult
 from .preferences import (
@@ -42,6 +48,7 @@ from .ui.dialogs import (
     LaunchSettingsDialog,
     PreferencesDialog,
 )
+from .ui.host_protocol import SerializedRpcExecutor
 from .ui.lint_mixin import LintMixin
 from .ui.minimap_mixin import MinimapMixin
 from .ui.optimizer_mixin import OptimizerMixin
@@ -60,6 +67,8 @@ from .ui.validators import (
     is_valid_unit_id_list_input,
 )
 from .undo_history import TimelineUndoStack
+
+_LOG = get_companion_logger("app")
 
 __all__ = [
     "BranchDiffDialog",
@@ -180,6 +189,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         auto_connect: bool = True,
         preferences_path: Path | None = None,
         save_prefs_on_close: bool = True,
+        log_path: Path | None = None,
     ) -> None:
         _ensure_tcl_tk_env()
         self.root = tk.Tk()
@@ -199,6 +209,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         apply_dark_theme(self.root)
 
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._rpc_executor = SerializedRpcExecutor(thread_name_prefix="rwtas-rpc")
         self.client: RwTasClient | None = None
         self.latest_state: dict[str, Any] = {}
         self.movie_commands: list[dict[str, Any]] = []
@@ -212,8 +223,12 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self.last_triggers_data: dict[str, Any] = {}
         self._last_seen_map_path: str = ""
         self._was_in_match: bool = False
+        self._was_mp_locked: bool = False
         self._last_movie_cmd_count: int = -1
+        self._last_movie_rerecord_count: int = -1
+        self._last_movie_revision: int | None = None
         self._last_gz_ticks: list[int] = []
+        self._last_gz_version: int | None = None
         self._last_branch_map: str = ""
         self.branch_manager = BranchManager()
         self.branches: list[BranchInfo] = []
@@ -242,6 +257,26 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self._toast_banner_visible: bool = False
         self._banner_host_visible: bool = False
         self.launcher_config: LauncherConfig = load_launcher_config(auto_detect=True)
+        self._companion_log_path: Path | None = None
+        self._owns_log_handler: bool = False
+        if log_path is not None:
+            _, self._companion_log_path = configure_companion_logging(
+                log_path=log_path,
+                steam_rw_dir=self.launcher_config.steam_rw_dir,
+                force_reconfigure=True,
+            )
+            self._owns_log_handler = True
+        elif save_prefs_on_close:
+            _, self._companion_log_path = configure_companion_logging(
+                steam_rw_dir=self.launcher_config.steam_rw_dir,
+            )
+        elif preferences_path is not None:
+            _, self._companion_log_path = configure_companion_logging(
+                log_path=preferences_path.parent / "tastudio.log",
+                steam_rw_dir=self.launcher_config.steam_rw_dir,
+                force_reconfigure=True,
+            )
+            self._owns_log_handler = True
         self._launch_proc: subprocess.Popen[bytes] | None = None
         self._launch_poll_cancel = threading.Event()
         self.var_gz_info = tk.StringVar(self.root, value="Greenzone: 0 snapshots")
@@ -942,6 +977,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                 user_prefs=self.user_prefs,
                 latest_state=self.latest_state,
                 connected=bool(self.client is not None and self.client.connected),
+                companion_log_file=self._companion_log_path,
                 preferences_file=self._preferences_path,
                 tcl_version=tcl_ver,
                 tk_version=tk_ver,
@@ -973,7 +1009,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                 steam_rw_dir=self.launcher_config.steam_rw_dir,
             )
         except Exception:
-            pass
+            _LOG.warning("Failed to save user preferences", exc_info=True)
 
     def _record_recent_movie(self, path: str | Path) -> None:
         self.user_prefs.add_recent_movie(path)
@@ -1045,9 +1081,9 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                         file=hotkeys_file,
                     )
             except Exception:
-                pass
+                _LOG.warning("Failed to sync preferences/hotkeys to live agent", exc_info=True)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label="sync_preferences")
 
     # ------------------------------------------------------------------
     # One-Click Rusted Warfare Launcher & Auto-Connect
@@ -1135,6 +1171,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                     self._ui_queue.put(("connected", (cli, st, mv)))
                     return
                 except Exception:
+                    _LOG.debug("Auto-connect poll attempt waiting for RW-TAS IPC on port %d", port, exc_info=True)
                     cancel_ev.wait(0.5)
             if not cancel_ev.is_set():
                 self._ui_queue.put(("launch_status", (False, "Timed out waiting for RW-TAS IPC. Click Connect once loaded.")))
@@ -1149,8 +1186,27 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self._set_local_toast(str(msg), hold_seconds=6.0)
 
     # ------------------------------------------------------------------
-    # Networking & Background RPC Helpers
+    # Networking & Serialized Background RPC Helpers
     # ------------------------------------------------------------------
+
+    def _submit_rpc(self, fn: Callable[[], Any], *, label: str = "rpc") -> Future[Any] | None:
+        return self._rpc_executor.submit(fn, label=label)
+
+    def _submit_poll(
+        self,
+        key: str,
+        fn: Callable[[], list[tuple[str, Any]] | None],
+        *,
+        force: bool = False,
+        label: str = "",
+    ) -> bool:
+        return self._rpc_executor.submit_poll(
+            key,
+            fn,
+            ui_queue=self._ui_queue,
+            force=force,
+            label=label,
+        )
 
     def _connect_async(self) -> None:
         host = self.var_host.get().strip() or "127.0.0.1"
@@ -1176,9 +1232,21 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                     mv = cli.get_movie()
                 self._ui_queue.put(("connected", (cli, st, mv)))
             except Exception as exc:
+                _LOG.warning("Connect to %s:%d failed: %s", host, port, exc)
                 self._ui_queue.put(("connect_err", str(exc)))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label="connect")
+
+    def _reset_live_tracking_state(self) -> None:
+        self._invalidate_minimap_map_cache()
+        self._last_seen_map_path = ""
+        self._was_in_match = False
+        self._was_mp_locked = False
+        self._last_gz_ticks = []
+        self._last_gz_version = None
+        self._last_movie_revision = None
+        self._last_movie_cmd_count = -1
+        self._last_movie_rerecord_count = -1
 
     def _promote_online_movie_to_offline(self) -> bool:
         """Promotes the last-loaded online movie into `offline_movie` on disconnect for seamless editing."""
@@ -1196,9 +1264,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
     def _disconnect(self) -> None:
         cli = self.client
         self.client = None
-        self._invalidate_minimap_map_cache()
-        self._last_seen_map_path = ""
-        self._was_in_match = False
+        self._reset_live_tracking_state()
         promoted = self._promote_online_movie_to_offline()
         if cli is not None:
             close_fn = getattr(cli, "close", None)
@@ -1217,18 +1283,26 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         if cli is None or not cli.connected:
             self.var_toast.set("Not connected to RW-TAS agent")
             return
+        timeout_s = 30.0 if method in ("hash.capture", "replay.import") else 5.0
 
         def worker() -> None:
             try:
-                res = cli.call(method, params or {})
+                if timeout_s != 5.0:
+                    try:
+                        res = cli.call(method, params or {}, timeout=timeout_s)
+                    except TypeError:
+                        res = cli.call(method, params or {})
+                else:
+                    res = cli.call(method, params or {})
                 self._ui_queue.put(("rpc_ok", (method, res)))
                 if refresh_movie:
                     mv = cli.get_movie()
                     self._ui_queue.put(("movie", mv))
             except Exception as exc:
+                _LOG.warning("RPC '%s' failed: %s", method, exc, exc_info=True)
                 self._ui_queue.put(("rpc_err", (method, str(exc))))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_rpc(worker, label=method)
 
     def _refresh_movie_async(self) -> None:
         cli = self.client
@@ -1239,9 +1313,10 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                     mv = cli.get_movie()
                     self._ui_queue.put(("movie", mv))
                 except Exception as exc:
+                    _LOG.warning("movie.get refresh failed: %s", exc, exc_info=True)
                     self._ui_queue.put(("rpc_err", ("movie.get", str(exc))))
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._submit_rpc(worker, label="movie.get")
         elif self.offline_movie is not None:
             self.movie_commands = list(self.offline_movie.commands)
             self._refresh_command_table()
@@ -1283,44 +1358,45 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
 
     def _refresh_memory_now(self) -> None:
         cli = self.client
-        if cli is None or not cli.connected or not self.latest_state.get("inMatch"):
+        if (
+            cli is None
+            or not cli.connected
+            or not self.latest_state.get("inMatch")
+            or self.latest_state.get("multiplayerLocked")
+        ):
             return
         team_filter = int(self.latest_state.get("playerTeamId", 0)) if self.var_mem_player_only.get() else None
         sel_only = bool(self.var_mem_selected_only.get())
         exclude_trees = bool(self.var_mem_hide_trees.get())
         subtab = self._active_memory_subtab()
 
-        def worker() -> None:
-            try:
-                if subtab == "ai":
-                    ai_res = cli.get_ai(team=team_filter)
-                    self._ui_queue.put(("ai_data", ai_res))
-                elif subtab == "triggers":
-                    tr_res = cli.get_triggers()
-                    self._ui_queue.put(("triggers_data", tr_res))
-                elif subtab == "factory":
-                    u_res = cli.get_units(
-                        team=team_filter,
-                        selected_only=sel_only,
-                        exclude_trees=exclude_trees,
-                        limit=400,
-                        include_details=True,
-                    )
-                    t_res = cli.get_teams()
-                    self._ui_queue.put(("memory_details", (u_res.get("units", []), t_res.get("teams", []))))
-                else:
-                    u_res = cli.get_units(
-                        team=team_filter,
-                        selected_only=sel_only,
-                        exclude_trees=exclude_trees,
-                        limit=400,
-                    )
-                    t_res = cli.get_teams()
-                    self._ui_queue.put(("memory", (u_res.get("units", []), t_res.get("teams", []))))
-            except Exception:
-                pass
+        def worker() -> list[tuple[str, Any]]:
+            if subtab == "ai":
+                ai_res = cli.get_ai(team=team_filter)
+                return [("ai_data", ai_res)]
+            if subtab == "triggers":
+                tr_res = cli.get_triggers()
+                return [("triggers_data", tr_res)]
+            if subtab == "factory":
+                u_res = cli.get_units(
+                    team=team_filter,
+                    selected_only=sel_only,
+                    exclude_trees=exclude_trees,
+                    limit=400,
+                    include_details=True,
+                )
+                t_res = cli.get_teams()
+                return [("memory_details", (u_res.get("units", []), t_res.get("teams", [])))]
+            u_res = cli.get_units(
+                team=team_filter,
+                selected_only=sel_only,
+                exclude_trees=exclude_trees,
+                limit=400,
+            )
+            t_res = cli.get_teams()
+            return [("memory", (u_res.get("units", []), t_res.get("teams", [])))]
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._submit_poll("memory", worker, label=f"memory:{subtab}")
 
     def _periodic_memory_poll(self) -> None:
         if self._closing:
@@ -1331,6 +1407,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                 and self.client is not None
                 and self.client.connected
                 and self.latest_state.get("inMatch")
+                and not self.latest_state.get("multiplayerLocked")
             ):
                 cur_tab = self.notebook.select()
                 if cur_tab == str(self.minimap_tab):
@@ -1441,6 +1518,13 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         if self.client is not None and self.client is not cli:
             self.client.close()
         self.client = cli
+        self._last_gz_version = None
+        if mv is not None and isinstance(st, dict):
+            st_mv = st.get("movie") or {}
+            if st_mv.get("revision") is not None:
+                self._last_movie_revision = int(st_mv["revision"])
+            self._last_movie_cmd_count = int(st_mv.get("commandCount", len(mv.get("commands") or [])))
+            self._last_movie_rerecord_count = int(st_mv.get("rerecordCount", 0))
         self.var_conn_status.set(f"CONNECTED ({cli.host}:{cli.port})")
         self.lbl_conn.configure(foreground="#a3be8c")
         self._apply_state(st)
@@ -1455,9 +1539,7 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
 
     def _handle_ui_disconnected(self, _payload: Any) -> None:
         self.client = None
-        self._invalidate_minimap_map_cache()
-        self._last_seen_map_path = ""
-        self._was_in_match = False
+        self._reset_live_tracking_state()
         promoted = self._promote_online_movie_to_offline()
         self.var_conn_status.set("DISCONNECTED")
         self.lbl_conn.configure(foreground="#bf616a")
@@ -1470,6 +1552,8 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
             self._apply_state(params)
 
     def _handle_ui_memory(self, payload: Any) -> None:
+        if self.latest_state.get("multiplayerLocked"):
+            return
         units, teams = payload
         self.last_units = units
         self.last_teams = teams
@@ -1477,6 +1561,8 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self._redraw_minimap()
 
     def _handle_ui_memory_details(self, payload: Any) -> None:
+        if self.latest_state.get("multiplayerLocked"):
+            return
         units, teams = payload
         self.last_units = units
         self.last_detailed_units = units
@@ -1486,12 +1572,16 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self._redraw_minimap()
 
     def _handle_ui_ai_data(self, payload: Any) -> None:
+        if self.latest_state.get("multiplayerLocked"):
+            return
         if isinstance(payload, dict):
             self.last_ai_data = payload
             self._render_ai_brain_tables()
             self._redraw_minimap()
 
     def _handle_ui_triggers_data(self, payload: Any) -> None:
+        if self.latest_state.get("multiplayerLocked"):
+            return
         if isinstance(payload, dict):
             self.last_triggers_data = payload
             self._render_triggers_table()
@@ -1745,9 +1835,89 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
             self._alert_banner_visible = True
         self._sync_banner_host_visibility()
 
+    def _clear_cached_match_telemetry(self) -> None:
+        """Immediately purges all cached match telemetry (units, teams, trails, AI, triggers, map)."""
+        self.last_units = []
+        self.last_teams = []
+        self.last_detailed_units = []
+        self.last_trails_data = {}
+        self.last_ai_data = {}
+        self.last_triggers_data = {}
+        self._last_gz_ticks = []
+        self._last_gz_version = None
+        self._mm_hover_tooltip = None
+        self._invalidate_minimap_map_cache()
+        self._render_memory_tables()
+        self._render_ai_brain_tables()
+        self._render_factory_queues_table()
+        self._render_triggers_table()
+        self._redraw_minimap()
+
+    def _handle_mp_lock_transition(self, mp_locked: bool) -> None:
+        if mp_locked:
+            has_cached = bool(
+                self.last_units
+                or self.last_teams
+                or self.last_detailed_units
+                or self.last_trails_data
+                or self.last_ai_data
+                or self.last_triggers_data
+                or self.last_map_data
+                or self._last_gz_ticks
+            )
+            if has_cached or not self._was_mp_locked:
+                self._clear_cached_match_telemetry()
+        self._was_mp_locked = mp_locked
+
+    def _sync_greenzone_state(self, gz: dict[str, Any], mp_locked: bool) -> None:
+        if mp_locked:
+            self._last_gz_ticks = []
+            self._last_gz_version = None
+            self.var_gz_info.set("GZ: disabled (multiplayer lock)")
+            return
+
+        raw_ver = gz.get("version")
+        gz_ver = int(raw_ver) if raw_ver is not None else None
+        gz_size = int(gz.get("size", 0) or 0)
+        if "ticks" in gz and gz.get("ticks") is not None:
+            self._last_gz_ticks = [int(t) for t in gz["ticks"]]
+            if gz_ver is not None:
+                self._last_gz_version = gz_ver
+        elif gz_size == 0 and (gz_ver is None or gz_ver != self._last_gz_version):
+            self._last_gz_ticks = []
+            if gz_ver is not None:
+                self._last_gz_version = gz_ver
+        # When `ticks` is omitted with unchanged `greenzone.version`, keep `_last_gz_ticks` intact.
+
+        gz_mb = float(gz.get("totalBytes", 0)) / (1024.0 * 1024.0)
+        self.var_gz_info.set(
+            f"GZ: {gz_size} snaps ({gz_mb:.2f} MB) | "
+            f"Avg S/L: {float(gz.get('avgSaveMs', 0.0)):.1f}/{float(gz.get('avgLoadMs', 0.0)):.1f} ms"
+        )
+
+    def _sync_movie_revision(self, mv: dict[str, Any], mv_cmds: int, rr: int, mp_locked: bool) -> None:
+        raw_rev = mv.get("revision")
+        mv_rev = int(raw_rev) if raw_rev is not None else None
+        changed = False
+        if mv_rev is not None:
+            if self._last_movie_revision is None or mv_rev != self._last_movie_revision:
+                self._last_movie_revision = mv_rev
+                changed = True
+            self._last_movie_cmd_count = mv_cmds
+            self._last_movie_rerecord_count = rr
+        else:
+            if mv_cmds != self._last_movie_cmd_count or rr != self._last_movie_rerecord_count:
+                self._last_movie_cmd_count = mv_cmds
+                self._last_movie_rerecord_count = rr
+                changed = True
+        if changed and not mp_locked and not self._opt_running and not self._seed_running:
+            self._refresh_movie_async()
+
     def _apply_state(self, st: dict[str, Any]) -> None:
         self.latest_state = st
+        mp_locked = bool(st.get("multiplayerLocked", False))
         self._update_alert_banner(st)
+        self._handle_mp_lock_transition(mp_locked)
         in_match = bool(st.get("inMatch", False))
         tick = int(st.get("tick", 0))
         igt_ms = int(st.get("igtMs", 0))
@@ -1789,24 +1959,8 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
             f"Seed: {seed}  |  Movie: {mv_mode} ({mv_cmds} cmds, RR:{rr}, Staged:{staged})"
             f"{seek_str}{lint_str}{outcome}{exp_str}"
         )
-        toast = st.get("toast")
-        if toast:
-            toast_str = str(toast)
-            if time.monotonic() >= self._local_toast_until:
-                if toast_str != self._last_remote_toast:
-                    self.var_toast.set(toast_str)
-            self._last_remote_toast = toast_str
-        else:
-            self._last_remote_toast = ""
-
-        gz = st.get("greenzone") or {}
-        gz_ticks = [int(t) for t in (gz.get("ticks") or [])]
-        self._last_gz_ticks = gz_ticks
-        gz_mb = float(gz.get("totalBytes", 0)) / (1024.0 * 1024.0)
-        self.var_gz_info.set(
-            f"GZ: {gz.get('size', 0)} snaps ({gz_mb:.2f} MB) | "
-            f"Avg S/L: {float(gz.get('avgSaveMs', 0.0)):.1f}/{float(gz.get('avgLoadMs', 0.0)):.1f} ms"
-        )
+        self._sync_remote_toast(st.get("toast"))
+        self._sync_greenzone_state(st.get("greenzone") or {}, mp_locked)
 
         slots = st.get("savestateSlots") or []
         for idx, btn in enumerate(self._slot_buttons):
@@ -1816,10 +1970,20 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
                 btn.configure(text=f"L{idx + 1}:---")
 
         self._redraw_timelines()
-
         self._sync_remote_overlay_state(st.get("overlay"))
+        self._sync_map_and_branch_context(in_match, str(st.get("mapPath") or map_name or ""), map_name)
+        self._sync_movie_revision(mv, mv_cmds, rr, mp_locked)
 
-        cur_map_path = str(st.get("mapPath") or map_name or "")
+    def _sync_remote_toast(self, toast: Any) -> None:
+        if toast:
+            toast_str = str(toast)
+            if time.monotonic() >= self._local_toast_until and toast_str != self._last_remote_toast:
+                self.var_toast.set(toast_str)
+            self._last_remote_toast = toast_str
+        else:
+            self._last_remote_toast = ""
+
+    def _sync_map_and_branch_context(self, in_match: bool, cur_map_path: str, map_name: str) -> None:
         if not in_match and self._was_in_match:
             self._invalidate_minimap_map_cache()
             self._last_seen_map_path = ""
@@ -1832,11 +1996,6 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         if in_match and map_name and map_name != self._last_branch_map:
             self._last_branch_map = map_name
             self._refresh_branches()
-
-        if mv_cmds != self._last_movie_cmd_count:
-            self._last_movie_cmd_count = mv_cmds
-            if not self._opt_running:
-                self._refresh_movie_async()
 
     def _sync_remote_overlay_state(self, ovly: Any) -> None:
         if not isinstance(ovly, dict):
@@ -1863,6 +2022,11 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self.movie_commands = list(mv.get("commands") or [])
         self.movie_checkpoints = checkpoints_list_to_dict(mv.get("checkpoints"))
         self._last_movie_cmd_count = len(self.movie_commands)
+        if mv.get("revision") is not None:
+            self._last_movie_revision = int(mv["revision"])
+        hdr = self.movie_header if isinstance(self.movie_header, dict) else {}
+        if hdr.get("rerecordCount") is not None:
+            self._last_movie_rerecord_count = int(hdr["rerecordCount"])
         self._refresh_command_table()
         self._redraw_minimap()
 
@@ -2135,7 +2299,10 @@ class TaStudioApp(TimelineMixin, MinimapMixin, BranchesMixin, OptimizerMixin, Se
         self._launch_poll_cancel.set()
         self._opt_cancel_event.set()
         self._seed_cancel_event.set()
+        self._rpc_executor.shutdown(wait=False)
         self._disconnect()
+        if self._owns_log_handler:
+            close_companion_logging()
         self._ui_handlers.clear()
         try:
             if self.root.winfo_exists():

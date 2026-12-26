@@ -1,5 +1,10 @@
 package rwtas.savestate;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -192,6 +197,331 @@ public final class SavestateSidecar {
         }
         bytes += projectileExtras.length * 40;
         return bytes;
+    }
+
+    /**
+     * Computes a deterministic 32-byte SHA-256 digest over every simulation-relevant field in this
+     * sidecar (including teams, AI zones/groups, pathfinding state, unit runtimes, spatial-hash
+     * cells, fog refresh timer, pending AI commands, and projectiles).
+     */
+    public byte[] computeSha256Digest() {
+        return computeSha256Digest(this);
+    }
+
+    /** Computes a deterministic 32-byte SHA-256 digest for {@code sidecar}. */
+    public static byte[] computeSha256Digest(SavestateSidecar sidecar) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            encodeSidecarDigest(sidecar, md);
+            return md.digest();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static void encodeSidecarDigest(SavestateSidecar s, MessageDigest md) {
+        if (s == null || md == null) {
+            return;
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(1024);
+        DataOutputStream out = new DataOutputStream(baos);
+        try {
+            out.writeInt(s.tick);
+            out.writeInt(s.igtMs);
+            out.writeInt(s.globalSeed);
+            out.writeLong(s.tasRngState);
+            out.writeLong(s.tasRngCallCount);
+            out.writeInt(s.corpseCounter);
+            out.writeInt(Float.floatToIntBits(s.stepAccum));
+            out.writeInt(Float.floatToIntBits(s.tickScale));
+            out.writeInt(Float.floatToIntBits(s.lastTickDelta));
+            out.writeInt(Float.floatToIntBits(s.stepRate));
+            out.writeBoolean(s.victory);
+            out.writeBoolean(s.defeat);
+            out.writeBoolean(s.modalOpen);
+            out.writeBoolean(s.hasMissionEngine);
+            if (s.hasMissionEngine) {
+                out.writeInt(s.missionTriggerTime);
+                out.writeInt(s.missionVictoryTime);
+                out.writeBoolean(s.missionBriefingPending);
+                out.writeInt(Float.floatToIntBits(s.missionCameraPanCooldown));
+            }
+            encodeTeamsToDigest(s.teams, out);
+            encodePathStateToDigest(s.pathState, out);
+            encodeUnitLinksAndRuntimesToDigest(s.unitAiLinks, s.unitRuntimes, out);
+            encodeTreesCommandsAndGeoToDigest(
+                    s.treeVisuals,
+                    s.pendingAiCommands,
+                    s.liveUnitOrder,
+                    s.geoMaxTeam,
+                    s.geoCells,
+                    s.mapFogRefreshTimer,
+                    s.projectileExtras,
+                    out);
+            out.flush();
+        } catch (IOException e) {
+            throw new IllegalStateException("Unexpected IOException on ByteArrayOutputStream", e);
+        }
+        md.update(baos.toByteArray());
+    }
+
+    private static void encodeTeamsToDigest(TeamSnapshot[] teams, DataOutputStream out) throws IOException {
+        out.writeInt(teams.length);
+        for (int i = 0; i < teams.length; i++) {
+            TeamSnapshot t = teams[i];
+            out.writeInt(t.teamId);
+            out.writeLong(Double.doubleToLongBits(t.exactCredits));
+            out.writeLong(Double.doubleToLongBits(t.creditsPrev));
+            out.writeInt(t.creditsChange);
+            out.writeLong(t.lastPingTime);
+            out.writeInt(Float.floatToIntBits(t.resourceTimer));
+            out.writeInt(t.defeatStartMs);
+            out.writeBoolean(t.statsDirty);
+            out.writeBoolean(t.hasEverHadUnits);
+            out.writeBoolean(t.hasEverHadCommandCenter);
+            out.writeInt(t.peakUnitCount);
+            out.writeInt(t.cachedUnitCap);
+            out.writeInt(t.cachedUnitCount);
+            out.writeBoolean(t.aiState != null);
+            if (t.aiState != null) {
+                encodeAiTeamToDigest(out, t.aiState);
+            }
+        }
+    }
+
+    private static void encodeAiTeamToDigest(DataOutputStream out, AiTeamSnapshot ai) throws IOException {
+        out.writeInt(Float.floatToIntBits(ai.baseAccum));
+        out.writeInt(Float.floatToIntBits(ai.baseElapsed));
+        out.writeInt(Float.floatToIntBits(ai.stratCooldown));
+        out.writeInt(Float.floatToIntBits(ai.stratElapsed));
+        out.writeBoolean(ai.defeated);
+        out.writeInt(ai.defenseCount);
+        out.writeInt(ai.waterCount);
+        out.writeBoolean(ai.firstRunDelayed);
+        out.writeBoolean(ai.firstRunPools);
+        out.writeLong(ai.damagingBorderUnitId);
+        out.writeInt(ai.cachedDifficulty);
+        out.writeInt(Float.floatToIntBits(ai.startDelay));
+
+        out.writeInt(ai.baseZones.length);
+        for (int i = 0; i < ai.baseZones.length; i++) {
+            AiBaseZoneSnapshot bz = ai.baseZones[i];
+            out.writeInt(bz.zoneId);
+            out.writeBoolean(bz.removed);
+            out.writeInt(Float.floatToIntBits(bz.accumDelta));
+            out.writeBoolean(bz.underAttack);
+            out.writeBoolean(bz.underAttackRaw);
+            out.writeInt(Float.floatToIntBits(bz.attackTimer));
+            out.writeInt(bz.statY);
+            out.writeInt(bz.buildAttempts);
+            out.writeInt(bz.buildFailures);
+            out.writeInt(bz.emptyPlanCount);
+            out.writeInt(bz.statG);
+            out.writeBoolean(bz.needBuilder);
+            out.writeInt(bz.buildingCount);
+            out.writeInt(bz.builderCount);
+            out.writeInt(bz.idleBuilderCount);
+            out.writeInt(bz.reclaimUnitCount);
+            out.writeBoolean(bz.hasReclaimables);
+        }
+
+        out.writeInt(ai.attackGroups.length);
+        for (int i = 0; i < ai.attackGroups.length; i++) {
+            AiAttackGroupSnapshot ag = ai.attackGroups[i];
+            out.writeInt(ag.zoneId);
+            out.writeBoolean(ag.removed);
+            out.writeInt(ag.baseZoneId);
+            out.writeInt(Float.floatToIntBits(ag.waitTimer));
+            out.writeInt(Float.floatToIntBits(ag.timerM));
+            out.writeInt(Float.floatToIntBits(ag.patrolTimer));
+            out.writeInt(Float.floatToIntBits(ag.defendTimer));
+            out.writeBoolean(ag.staging);
+            out.writeBoolean(ag.stageReady);
+            out.writeInt(Float.floatToIntBits(ag.stagePollTimer));
+            out.writeInt(Float.floatToIntBits(ag.stageElapsed));
+            out.writeBoolean(ag.attacking);
+            out.writeLong(ag.targetUnitId);
+            out.writeInt(Float.floatToIntBits(ag.age));
+            out.writeInt(Float.floatToIntBits(ag.recruitCooldown));
+            out.writeInt(Float.floatToIntBits(ag.orderCooldown));
+            out.writeInt(ag.lastDamageMs);
+            out.writeLong(ag.lastAttackerUnitId);
+            out.writeInt(ag.moveTypeOrdinal);
+        }
+
+        out.writeInt(ai.transportGroups.length);
+        for (int i = 0; i < ai.transportGroups.length; i++) {
+            AiTransportGroupSnapshot tg = ai.transportGroups[i];
+            out.writeInt(tg.zoneId);
+            out.writeBoolean(tg.removed);
+            out.writeInt(tg.baseZoneId);
+            out.writeInt(Float.floatToIntBits(tg.timerE));
+            out.writeInt(Float.floatToIntBits(tg.timerF));
+            out.writeInt(Float.floatToIntBits(tg.timerG));
+            out.writeInt(Float.floatToIntBits(tg.timerH));
+            out.writeInt(Float.floatToIntBits(tg.timerI));
+            out.writeInt(Float.floatToIntBits(tg.timerJ));
+            out.writeInt(Float.floatToIntBits(tg.timerK));
+            out.writeInt(tg.desiredCount);
+        }
+    }
+
+    private static void encodePathStateToDigest(PathStateSnapshot pathState, DataOutputStream out) throws IOException {
+        out.writeInt(pathState.nextRequestId);
+        out.writeInt(pathState.costLayers.length);
+        for (int i = 0; i < pathState.costLayers.length; i++) {
+            CostLayerSnapshot cl = pathState.costLayers[i];
+            out.writeInt(cl.movementTypeOrdinal);
+            out.writeInt(cl.lastRebuildTick);
+            out.writeInt(cl.skipCount);
+            out.writeBoolean(cl.skipPending);
+            out.writeBoolean(cl.dirty);
+            out.writeInt(cl.rebuildCount);
+        }
+        out.writeInt(pathState.requests.length);
+        for (int i = 0; i < pathState.requests.length; i++) {
+            PathRequestSnapshot r = pathState.requests[i];
+            out.writeInt(r.id);
+            out.writeInt(r.createdTick);
+            out.writeShort(r.startX);
+            out.writeShort(r.startY);
+            out.writeBoolean(r.startDir != null);
+            if (r.startDir != null) {
+                out.writeInt(Float.floatToIntBits(r.startDir.floatValue()));
+            }
+            out.writeBoolean(r.startFlag);
+            out.writeShort(r.endX);
+            out.writeShort(r.endY);
+            out.writeShort(r.endRadius);
+            out.writeInt(r.movementTypeOrdinal);
+            out.writeBoolean(r.pFlag);
+            out.writeInt(r.qInt);
+            out.writeBoolean(r.lowPriority);
+            out.writeInt(Float.floatToIntBits(r.initialDelay));
+            out.writeInt(Float.floatToIntBits(r.remainingDelay));
+            out.writeBoolean(r.ready);
+            out.writeBoolean(r.started);
+            out.writeBoolean(r.cancelled);
+            if (r.solvedPathCoords == null) {
+                out.writeInt(-1);
+            } else {
+                out.writeInt(r.solvedPathCoords.length);
+                for (int j = 0; j < r.solvedPathCoords.length; j++) {
+                    out.writeShort(r.solvedPathCoords[j]);
+                }
+            }
+        }
+        out.writeInt(pathState.inFlightIndices.length);
+        for (int i = 0; i < pathState.inFlightIndices.length; i++) {
+            out.writeInt(pathState.inFlightIndices[i]);
+        }
+        out.writeInt(pathState.unitBindings.length);
+        for (int i = 0; i < pathState.unitBindings.length; i++) {
+            out.writeLong(pathState.unitBindings[i].unitId);
+            out.writeInt(pathState.unitBindings[i].requestIndex);
+        }
+    }
+
+    private static void encodeUnitLinksAndRuntimesToDigest(
+            UnitAiLinkSnapshot[] unitAiLinks,
+            UnitRuntimeSnapshot[] unitRuntimes,
+            DataOutputStream out) throws IOException {
+        out.writeInt(unitAiLinks.length);
+        for (int i = 0; i < unitAiLinks.length; i++) {
+            UnitAiLinkSnapshot lk = unitAiLinks[i];
+            out.writeLong(lk.unitId);
+            out.writeBoolean(lk.aiRegistered);
+            out.writeInt(lk.baseTeamId);
+            out.writeInt(lk.baseZoneId);
+            out.writeBoolean(lk.baseReachable);
+        }
+        out.writeInt(unitRuntimes.length);
+        for (int i = 0; i < unitRuntimes.length; i++) {
+            UnitRuntimeSnapshot u = unitRuntimes[i];
+            out.writeLong(u.unitId);
+            out.writeBoolean(u.separationDirty);
+            out.writeInt(u.turrets.length);
+            for (int t = 0; t < u.turrets.length; t++) {
+                TurretExtraSnapshot ts = u.turrets[t];
+                out.writeInt(Float.floatToIntBits(ts.idleAngle));
+                out.writeBoolean(ts.flagG);
+                out.writeInt(Float.floatToIntBits(ts.sweepTimer));
+                out.writeInt(Float.floatToIntBits(ts.sweepTarget));
+                out.writeBoolean(ts.flagM);
+            }
+            out.writeBoolean(u.isOrderable);
+            out.writeInt(Float.floatToIntBits(u.targetScanTimer));
+            out.writeInt(Float.floatToIntBits(u.stuckTimer));
+            out.writeBoolean(u.firstTickInit);
+            out.writeBoolean(u.neighborActive);
+            out.writeInt(u.neighborNextMs);
+            out.writeInt(u.neighborUnitIds.length);
+            for (int j = 0; j < u.neighborUnitIds.length; j++) {
+                out.writeLong(u.neighborUnitIds[j]);
+            }
+            out.writeInt(u.neighborDists.length);
+            for (int j = 0; j < u.neighborDists.length; j++) {
+                out.writeInt(Float.floatToIntBits(u.neighborDists[j]));
+            }
+            out.writeInt(Float.floatToIntBits(u.hoverBobPhase));
+            out.writeLong(u.collisionUnitId);
+            out.writeInt(u.collisionTick);
+            out.writeInt(u.formationGroupId);
+            out.writeBoolean(u.repairActive);
+            out.writeBoolean(u.blockedMove);
+        }
+    }
+
+    private static void encodeTreesCommandsAndGeoToDigest(
+            TreeVisualSnapshot[] treeVisuals,
+            byte[][] pendingAiCommands,
+            long[] liveUnitOrder,
+            int geoMaxTeam,
+            GeoCellSnapshot[] geoCells,
+            float mapFogRefreshTimer,
+            ProjectileExtraSnapshot[] projectileExtras,
+            DataOutputStream out) throws IOException {
+        out.writeInt(treeVisuals.length);
+        for (int i = 0; i < treeVisuals.length; i++) {
+            out.writeLong(treeVisuals[i].unitId);
+            out.writeInt(Float.floatToIntBits(treeVisuals[i].scale));
+            out.writeInt(treeVisuals[i].frameY);
+        }
+        out.writeInt(pendingAiCommands.length);
+        for (int i = 0; i < pendingAiCommands.length; i++) {
+            byte[] cmdBytes = pendingAiCommands[i];
+            if (cmdBytes == null) {
+                out.writeInt(-1);
+            } else {
+                out.writeInt(cmdBytes.length);
+                out.write(cmdBytes);
+            }
+        }
+        out.writeInt(liveUnitOrder.length);
+        for (int i = 0; i < liveUnitOrder.length; i++) {
+            out.writeLong(liveUnitOrder[i]);
+        }
+        out.writeInt(geoMaxTeam);
+        out.writeInt(geoCells.length);
+        for (int i = 0; i < geoCells.length; i++) {
+            GeoCellSnapshot gc = geoCells[i];
+            out.writeShort(gc.cellIndex);
+            out.writeInt(Float.floatToIntBits(gc.maxRadius));
+            out.writeInt(gc.unitIds.length);
+            for (int j = 0; j < gc.unitIds.length; j++) {
+                out.writeLong(gc.unitIds[j]);
+            }
+        }
+        out.writeInt(Float.floatToIntBits(mapFogRefreshTimer));
+        out.writeInt(projectileExtras.length);
+        for (int i = 0; i < projectileExtras.length; i++) {
+            ProjectileExtraSnapshot p = projectileExtras[i];
+            out.writeLong(p.projId);
+            out.writeInt(Float.floatToIntBits(p.velX));
+            out.writeInt(Float.floatToIntBits(p.velY));
+            out.writeInt(Float.floatToIntBits(p.velZ));
+            out.writeInt(Float.floatToIntBits(p.wobblePhase));
+        }
     }
 
     /**

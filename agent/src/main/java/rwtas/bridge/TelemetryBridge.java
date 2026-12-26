@@ -17,7 +17,8 @@ import java.util.Set;
 
 /**
  * Package-internal read-only Memory Watch telemetry bridge for live units and teams.
- * MUST only be invoked on the main Slick2D thread. Never mutates engine state.
+ * MUST only be invoked on the main Slick2D thread with a valid {@link SingleplayerSessionGuard}.
+ * Never mutates engine state.
  */
 final class TelemetryBridge {
 
@@ -64,10 +65,12 @@ final class TelemetryBridge {
     }
 
     static FogContext captureFogContext(Object engine) throws Throwable {
-        Object playerTeam = RwHandles.playerTeamField.get(engine);
-        int playerTeamId = playerTeam != null ? RwHandles.teamIdField.getInt(playerTeam) : 0;
-        int playerAlliance = playerTeam != null ? RwHandles.teamAllianceGroupField.getInt(playerTeam) : playerTeamId;
-        Object fogObj = playerTeam != null ? RwHandles.teamFogGridField.get(playerTeam) : null;
+        Object playerTeam = CoreHandles.playerTeamField.get(engine);
+        int playerTeamId = playerTeam != null ? CoreHandles.teamIdField.getInt(playerTeam) : 0;
+        int playerAlliance = playerTeam != null
+                ? TelemetryHandles.teamAllianceGroupField.getInt(playerTeam)
+                : playerTeamId;
+        Object fogObj = playerTeam != null ? TelemetryHandles.teamFogGridField.get(playerTeam) : null;
         byte[][] fogGrid = (fogObj instanceof byte[][]) ? (byte[][]) fogObj : null;
 
         boolean fogEnabled = false;
@@ -77,19 +80,19 @@ final class TelemetryBridge {
         float invTileH = 1.0f / 20.0f;
         int tilesX = 0;
         int tilesY = 0;
-        Object gameMap = RwHandles.gameMapField.get(engine);
+        Object gameMap = CoreHandles.gameMapField.get(engine);
         if (gameMap != null) {
-            fogEnabled = RwHandles.mapFogEnabledField.getBoolean(gameMap);
-            int tw = RwHandles.mapTileWidthField.getInt(gameMap);
-            int th = RwHandles.mapTileHeightField.getInt(gameMap);
+            fogEnabled = TelemetryHandles.mapFogEnabledField.getBoolean(gameMap);
+            int tw = TelemetryHandles.mapTileWidthField.getInt(gameMap);
+            int th = TelemetryHandles.mapTileHeightField.getInt(gameMap);
             tileW = tw > 0 ? (float) tw : 20.0f;
             tileH = th > 0 ? (float) th : 20.0f;
-            float rVal = RwHandles.mapInvTileWidthField.getFloat(gameMap);
-            float sVal = RwHandles.mapInvTileHeightField.getFloat(gameMap);
+            float rVal = TelemetryHandles.mapInvTileWidthField.getFloat(gameMap);
+            float sVal = TelemetryHandles.mapInvTileHeightField.getFloat(gameMap);
             invTileW = rVal > 0.0f ? rVal : (1.0f / tileW);
             invTileH = sVal > 0.0f ? sVal : (1.0f / tileH);
-            tilesX = Math.max(0, RwHandles.mapWidthTilesField.getInt(gameMap));
-            tilesY = Math.max(0, RwHandles.mapHeightTilesField.getInt(gameMap));
+            tilesX = Math.max(0, TelemetryHandles.mapWidthTilesField.getInt(gameMap));
+            tilesY = Math.max(0, TelemetryHandles.mapHeightTilesField.getInt(gameMap));
         }
         return new FogContext(
                 playerTeam,
@@ -115,8 +118,8 @@ final class TelemetryBridge {
             float worldX,
             float worldY,
             FogContext fog) throws Throwable {
-        Object transportParent = RwHandles.unitTransportParentField.get(unit);
-        Object attachedParent = RwHandles.unitAttachedParentField.get(unit);
+        Object transportParent = TelemetryHandles.unitTransportParentField.get(unit);
+        Object attachedParent = TelemetryHandles.unitAttachedParentField.get(unit);
         if (transportParent != null || attachedParent != null) {
             return false;
         }
@@ -142,21 +145,23 @@ final class TelemetryBridge {
         if (unitTeam == fog.playerTeam || teamId == fog.playerTeamId) {
             return false;
         }
-        int unitAlliance = RwHandles.teamAllianceGroupField.getInt(unitTeam);
+        int unitAlliance = TelemetryHandles.teamAllianceGroupField.getInt(unitTeam);
         return unitAlliance != fog.playerAlliance;
     }
 
     static List<Map<String, Object>> captureUnitTelemetry(
+            SingleplayerSessionGuard guard,
             Object engine,
             UnitTracker tracker,
             Integer teamFilter,
             boolean selectedOnly,
             boolean excludeTrees,
             int limit) {
-        return captureUnitTelemetry(engine, tracker, teamFilter, selectedOnly, excludeTrees, false, limit);
+        return captureUnitTelemetry(guard, engine, tracker, teamFilter, selectedOnly, excludeTrees, false, limit);
     }
 
     static List<Map<String, Object>> captureUnitTelemetry(
+            SingleplayerSessionGuard guard,
             Object engine,
             UnitTracker tracker,
             Integer teamFilter,
@@ -165,39 +170,46 @@ final class TelemetryBridge {
             boolean includeDetails,
             int limit) {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !TelemetryHandles.isReady()
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return result;
         }
         int cap = limit > 0 ? Math.min(limit, 2000) : 500;
         try {
-            Object liveObj = RwHandles.unitLiveListField.get(null);
+            Object liveObj = CommandHandles.unitLiveListField.get(null);
             if (!(liveObj instanceof Iterable)) {
                 return result;
             }
             FogContext fog = captureFogContext(engine);
+            boolean sidecarReady = SidecarHandles.isReady();
+            boolean intelReady = includeDetails && IntelHandles.isReady();
             for (Object u : (Iterable<?>) liveObj) {
-                if (u == null || !RwHandles.unitClass.isInstance(u)) {
+                if (u == null || !CommandHandles.unitClass.isInstance(u)) {
                     continue;
                 }
-                if (RwHandles.unitIsDeadField.getBoolean(u)) {
+                if (CommandHandles.unitIsDeadField.getBoolean(u)) {
                     continue;
                 }
-                boolean isTree = RwHandles.treeClass.isInstance(u);
+                boolean isTree = CommandHandles.treeClass.isInstance(u);
                 if (excludeTrees && isTree) {
                     continue;
                 }
-                boolean selected = RwHandles.unitSelectedField.getBoolean(u);
+                boolean selected = TelemetryHandles.unitSelectedField.getBoolean(u);
                 if (selectedOnly && !selected) {
                     continue;
                 }
-                Object team = RwHandles.unitTeamField.get(u);
-                int teamId = team != null ? RwHandles.teamIdField.getInt(team) : -1;
+                Object team = CommandHandles.unitTeamField.get(u);
+                int teamId = team != null ? CoreHandles.teamIdField.getInt(team) : -1;
                 if (teamFilter != null && teamFilter.intValue() != teamId) {
                     continue;
                 }
-                Map<String, Object> row = buildUnitTelemetryRow(u, team, teamId, selected, isTree, tracker, fog);
-                if (includeDetails) {
-                    IntelTelemetryBridge.populateUnitDetails(u, fog, row);
+                Map<String, Object> row = buildUnitTelemetryRow(
+                        u, team, teamId, selected, isTree, tracker, fog, sidecarReady);
+                if (intelReady) {
+                    IntelTelemetryBridge.populateUnitDetails(guard, u, fog, row);
                 }
                 result.add(row);
                 if (result.size() >= cap) {
@@ -217,39 +229,44 @@ final class TelemetryBridge {
             boolean selected,
             boolean isTree,
             UnitTracker tracker,
-            FogContext fog) throws Throwable {
-        long id = RwHandles.gameObjectIdField.getLong(u);
-        Object uType = RwHandles.unitGetTypeMethod.invoke(u);
-        String typeName = uType != null ? String.valueOf(RwHandles.unitTypeIdMethod.invoke(uType)) : "unknown";
+            FogContext fog,
+            boolean sidecarReady) throws Throwable {
+        long id = CommandHandles.gameObjectIdField.getLong(u);
+        Object uType = CommandHandles.unitGetTypeMethod.invoke(u);
+        String typeName = uType != null ? String.valueOf(CommandHandles.unitTypeIdMethod.invoke(uType)) : "unknown";
         String tag = tracker != null ? tracker.getTagForId(id) : null;
 
-        float x = RwHandles.gameObjectXField.getFloat(u);
-        float y = RwHandles.gameObjectYField.getFloat(u);
+        float x = CommandHandles.gameObjectXField.getFloat(u);
+        float y = CommandHandles.gameObjectYField.getFloat(u);
 
         float cooldown = 0.0f;
         float warmup = 0.0f;
-        Object turretsObj = RwHandles.unitTurretsField.get(u);
-        if (turretsObj != null && Array.getLength(turretsObj) > 0) {
-            Object t0 = Array.get(turretsObj, 0);
-            if (t0 != null) {
-                cooldown = RwHandles.turretReloadTimerField.getFloat(t0);
-                warmup = RwHandles.turretShootDelayField.getFloat(t0);
+        if (sidecarReady) {
+            Object turretsObj = SidecarHandles.unitTurretsField.get(u);
+            if (turretsObj != null && Array.getLength(turretsObj) > 0) {
+                Object t0 = Array.get(turretsObj, 0);
+                if (t0 != null) {
+                    cooldown = TelemetryHandles.turretReloadTimerField.getFloat(t0);
+                    warmup = TelemetryHandles.turretShootDelayField.getFloat(t0);
+                }
             }
         }
 
-        boolean canAttack = Boolean.TRUE.equals(RwHandles.unitCanAttackMethod.invoke(u));
+        boolean canAttack = Boolean.TRUE.equals(TelemetryHandles.unitCanAttackMethod.invoke(u));
         float attackRange = 0.0f;
         float sightRange = 0.0f;
         float targetScanTimer = 0.0f;
         float stuckTimer = 0.0f;
-        if (RwHandles.orderableUnitClass.isInstance(u)) {
-            targetScanTimer = RwHandles.unitTargetScanTimerField.getFloat(u);
-            stuckTimer = RwHandles.unitStuckTimerField.getFloat(u);
+        if (CommandHandles.orderableUnitClass.isInstance(u)) {
+            if (sidecarReady) {
+                targetScanTimer = SidecarHandles.unitTargetScanTimerField.getFloat(u);
+                stuckTimer = SidecarHandles.unitStuckTimerField.getFloat(u);
+            }
             if (canAttack) {
-                float rawRange = ((Float) RwHandles.orderableAttackRangeMethod.invoke(u)).floatValue();
+                float rawRange = ((Float) TelemetryHandles.orderableAttackRangeMethod.invoke(u)).floatValue();
                 attackRange = rawRange > 0.0f ? rawRange : 0.0f;
             }
-            int sightTiles = ((Integer) RwHandles.orderableSightTilesMethod.invoke(u)).intValue();
+            int sightTiles = ((Integer) TelemetryHandles.orderableSightTilesMethod.invoke(u)).intValue();
             if (sightTiles > 0) {
                 sightRange = sightTiles * (fog != null ? fog.tileWidth : 20.0f);
             }
@@ -265,14 +282,14 @@ final class TelemetryBridge {
         row.put("team", Integer.valueOf(teamId));
         row.put("x", Float.valueOf(x));
         row.put("y", Float.valueOf(y));
-        row.put("hp", Float.valueOf(RwHandles.unitHpField.getFloat(u)));
-        row.put("maxHp", Float.valueOf(RwHandles.unitMaxHpField.getFloat(u)));
-        row.put("shield", Float.valueOf(RwHandles.unitShieldField.getFloat(u)));
-        row.put("maxShield", Float.valueOf(RwHandles.unitMaxShieldField.getFloat(u)));
-        row.put("energy", Float.valueOf(RwHandles.unitEnergyField.getFloat(u)));
-        row.put("buildProgress", Float.valueOf(RwHandles.unitBuildProgressField.getFloat(u)));
+        row.put("hp", Float.valueOf(TelemetryHandles.unitHpField.getFloat(u)));
+        row.put("maxHp", Float.valueOf(TelemetryHandles.unitMaxHpField.getFloat(u)));
+        row.put("shield", Float.valueOf(TelemetryHandles.unitShieldField.getFloat(u)));
+        row.put("maxShield", Float.valueOf(TelemetryHandles.unitMaxShieldField.getFloat(u)));
+        row.put("energy", Float.valueOf(TelemetryHandles.unitEnergyField.getFloat(u)));
+        row.put("buildProgress", Float.valueOf(TelemetryHandles.unitBuildProgressField.getFloat(u)));
         row.put("selected", Boolean.valueOf(selected));
-        row.put("isBuilding", Boolean.valueOf(Boolean.TRUE.equals(RwHandles.unitIsBuildingMethod.invoke(u))));
+        row.put("isBuilding", Boolean.valueOf(Boolean.TRUE.equals(CommandHandles.unitIsBuildingMethod.invoke(u))));
         row.put("isTree", Boolean.valueOf(isTree));
         row.put("canAttack", Boolean.valueOf(canAttack));
         row.put("attackRange", Float.valueOf(attackRange));
@@ -290,46 +307,51 @@ final class TelemetryBridge {
      * Captures lightweight read-only ring metadata for live non-tree units for 60 FPS Slick2D HUD
      * range/sight ring rendering (strictly respecting Fog of War and transport containment).
      */
-    static List<EngineBridge.TacticalUnitRing> captureTacticalRingUnits(Object engine) {
+    static List<EngineBridge.TacticalUnitRing> captureTacticalRingUnits(
+            SingleplayerSessionGuard guard, Object engine) {
         List<EngineBridge.TacticalUnitRing> result = new ArrayList<EngineBridge.TacticalUnitRing>();
-        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !TelemetryHandles.isReady()
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return result;
         }
         try {
-            Object liveObj = RwHandles.unitLiveListField.get(null);
+            Object liveObj = CommandHandles.unitLiveListField.get(null);
             if (!(liveObj instanceof Iterable)) {
                 return result;
             }
             FogContext fog = captureFogContext(engine);
             for (Object u : (Iterable<?>) liveObj) {
                 if (u == null
-                        || !RwHandles.orderableUnitClass.isInstance(u)
-                        || RwHandles.unitIsDeadField.getBoolean(u)
-                        || RwHandles.treeClass.isInstance(u)) {
+                        || !CommandHandles.orderableUnitClass.isInstance(u)
+                        || CommandHandles.unitIsDeadField.getBoolean(u)
+                        || CommandHandles.treeClass.isInstance(u)) {
                     continue;
                 }
-                Object team = RwHandles.unitTeamField.get(u);
-                int teamId = team != null ? RwHandles.teamIdField.getInt(team) : -1;
-                float x = RwHandles.gameObjectXField.getFloat(u);
-                float y = RwHandles.gameObjectYField.getFloat(u);
+                Object team = CommandHandles.unitTeamField.get(u);
+                int teamId = team != null ? CoreHandles.teamIdField.getInt(team) : -1;
+                float x = CommandHandles.gameObjectXField.getFloat(u);
+                float y = CommandHandles.gameObjectYField.getFloat(u);
                 boolean fogVisible = isUnitFogVisibleReadOnly(u, team, x, y, fog);
                 boolean enemy = isEnemyTeam(team, teamId, fog);
-                boolean selected = RwHandles.unitSelectedField.getBoolean(u);
-                boolean canAttack = Boolean.TRUE.equals(RwHandles.unitCanAttackMethod.invoke(u));
+                boolean selected = TelemetryHandles.unitSelectedField.getBoolean(u);
+                boolean canAttack = Boolean.TRUE.equals(TelemetryHandles.unitCanAttackMethod.invoke(u));
                 float attackRange = 0.0f;
                 if (canAttack) {
-                    float raw = ((Float) RwHandles.orderableAttackRangeMethod.invoke(u)).floatValue();
+                    float raw = ((Float) TelemetryHandles.orderableAttackRangeMethod.invoke(u)).floatValue();
                     if (raw > 0.0f) {
                         attackRange = raw;
                     }
                 }
-                int sightTiles = ((Integer) RwHandles.orderableSightTilesMethod.invoke(u)).intValue();
+                int sightTiles = ((Integer) TelemetryHandles.orderableSightTilesMethod.invoke(u)).intValue();
                 float sightRange = sightTiles > 0 ? (sightTiles * fog.tileWidth) : 0.0f;
                 if (attackRange <= 0.0f && sightRange <= 0.0f) {
                     continue;
                 }
                 result.add(new EngineBridge.TacticalUnitRing(
-                        RwHandles.gameObjectIdField.getLong(u),
+                        CommandHandles.gameObjectIdField.getLong(u),
                         teamId,
                         teamId == fog.playerTeamId,
                         enemy,
@@ -349,38 +371,45 @@ final class TelemetryBridge {
     }
 
     /** Captures lightweight live unit samples (excluding trees) for {@link UnitTrailBuffer}. */
-    static List<UnitTrailBuffer.UnitSample> captureUnitTrailSamples(Object engine) {
+    static List<UnitTrailBuffer.UnitSample> captureUnitTrailSamples(
+            SingleplayerSessionGuard guard, Object engine) {
         List<UnitTrailBuffer.UnitSample> result = new ArrayList<UnitTrailBuffer.UnitSample>();
-        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !TelemetryHandles.isReady()
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return result;
         }
         try {
-            Object liveObj = RwHandles.unitLiveListField.get(null);
+            Object liveObj = CommandHandles.unitLiveListField.get(null);
             if (!(liveObj instanceof Iterable)) {
                 return result;
             }
             for (Object u : (Iterable<?>) liveObj) {
                 if (u == null
-                        || !RwHandles.unitClass.isInstance(u)
-                        || RwHandles.unitIsDeadField.getBoolean(u)
-                        || RwHandles.treeClass.isInstance(u)) {
+                        || !CommandHandles.unitClass.isInstance(u)
+                        || CommandHandles.unitIsDeadField.getBoolean(u)
+                        || CommandHandles.treeClass.isInstance(u)) {
                     continue;
                 }
-                long id = RwHandles.gameObjectIdField.getLong(u);
-                Object team = RwHandles.unitTeamField.get(u);
-                int teamId = team != null ? RwHandles.teamIdField.getInt(team) : -1;
-                Object uType = RwHandles.unitGetTypeMethod.invoke(u);
-                String typeName = uType != null ? String.valueOf(RwHandles.unitTypeIdMethod.invoke(uType)) : "unknown";
+                long id = CommandHandles.gameObjectIdField.getLong(u);
+                Object team = CommandHandles.unitTeamField.get(u);
+                int teamId = team != null ? CoreHandles.teamIdField.getInt(team) : -1;
+                Object uType = CommandHandles.unitGetTypeMethod.invoke(u);
+                String typeName = uType != null
+                        ? String.valueOf(CommandHandles.unitTypeIdMethod.invoke(uType))
+                        : "unknown";
                 result.add(new UnitTrailBuffer.UnitSample(
                         id,
                         teamId,
                         typeName,
-                        RwHandles.gameObjectXField.getFloat(u),
-                        RwHandles.gameObjectYField.getFloat(u),
-                        RwHandles.unitHpField.getFloat(u),
-                        RwHandles.unitMaxHpField.getFloat(u),
-                        RwHandles.unitSelectedField.getBoolean(u),
-                        Boolean.TRUE.equals(RwHandles.unitIsBuildingMethod.invoke(u))));
+                        CommandHandles.gameObjectXField.getFloat(u),
+                        CommandHandles.gameObjectYField.getFloat(u),
+                        TelemetryHandles.unitHpField.getFloat(u),
+                        TelemetryHandles.unitMaxHpField.getFloat(u),
+                        TelemetryHandles.unitSelectedField.getBoolean(u),
+                        Boolean.TRUE.equals(CommandHandles.unitIsBuildingMethod.invoke(u))));
             }
         } catch (Throwable t) {
             TasLogger.error("captureUnitTrailSamples failed", t);
@@ -389,24 +418,27 @@ final class TelemetryBridge {
     }
 
     /** Returns the set of currently selected live unit IDs (read-only). */
-    static Set<Long> getSelectedUnitIds(Object engine) {
+    static Set<Long> getSelectedUnitIds(SingleplayerSessionGuard guard, Object engine) {
         Set<Long> selected = new HashSet<Long>();
-        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !TelemetryHandles.isReady()
+                || !CommandHandles.isReady()) {
             return selected;
         }
         try {
-            Object liveObj = RwHandles.unitLiveListField.get(null);
+            Object liveObj = CommandHandles.unitLiveListField.get(null);
             if (!(liveObj instanceof Iterable)) {
                 return selected;
             }
             for (Object u : (Iterable<?>) liveObj) {
                 if (u == null
-                        || !RwHandles.unitClass.isInstance(u)
-                        || RwHandles.unitIsDeadField.getBoolean(u)) {
+                        || !CommandHandles.unitClass.isInstance(u)
+                        || CommandHandles.unitIsDeadField.getBoolean(u)) {
                     continue;
                 }
-                if (RwHandles.unitSelectedField.getBoolean(u)) {
-                    selected.add(Long.valueOf(RwHandles.gameObjectIdField.getLong(u)));
+                if (TelemetryHandles.unitSelectedField.getBoolean(u)) {
+                    selected.add(Long.valueOf(CommandHandles.gameObjectIdField.getLong(u)));
                 }
             }
         } catch (Throwable t) {
@@ -415,39 +447,48 @@ final class TelemetryBridge {
         return selected;
     }
 
-    static List<Map<String, Object>> captureTeamTelemetry(Object engine) {
+    static List<Map<String, Object>> captureTeamTelemetry(SingleplayerSessionGuard guard, Object engine) {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || !TelemetryHandles.isReady()
+                || !CommandHandles.isReady()
+                || !CoreHandles.isReady()) {
             return result;
         }
         try {
-            int maxSlots = RwHandles.teamMaxSlotsField.getInt(null);
+            int maxSlots = CoreHandles.teamMaxSlotsField.getInt(null);
             int playerTeamId = EngineBridge.getPlayerTeamId(engine);
             Map<Integer, Integer> liveUnitCounts = countLiveUnitsByTeam();
+            boolean sidecarReady = SidecarHandles.isReady();
 
             for (int i = 0; i < maxSlots; i++) {
-                Object team = RwHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(i));
+                Object team = CoreHandles.teamGetByIdMethod.invoke(null, Integer.valueOf(i));
                 if (team == null) {
                     continue;
                 }
-                int tid = RwHandles.teamIdField.getInt(team);
+                int tid = CoreHandles.teamIdField.getInt(team);
                 Integer countObj = liveUnitCounts.get(Integer.valueOf(tid));
                 int unitCount = countObj != null ? countObj.intValue() : 0;
 
                 Map<String, Object> row = new LinkedHashMap<String, Object>();
                 row.put("teamId", Integer.valueOf(tid));
                 row.put("isPlayer", Boolean.valueOf(tid == playerTeamId));
-                row.put("isAi", Boolean.valueOf(RwHandles.teamIsAiField.getBoolean(team)));
-                row.put("credits", Double.valueOf(RwHandles.teamCreditsField.getDouble(team)));
-                row.put("creditsPrev", Double.valueOf(RwHandles.teamCreditsPrevField.getDouble(team)));
+                row.put("isAi", Boolean.valueOf(CommandHandles.teamIsAiField.getBoolean(team)));
+                row.put("credits", Double.valueOf(
+                        sidecarReady ? SidecarHandles.teamCreditsField.getDouble(team) : 0.0));
+                row.put("creditsPrev", Double.valueOf(
+                        sidecarReady ? SidecarHandles.teamCreditsPrevField.getDouble(team) : 0.0));
                 row.put("unitCount", Integer.valueOf(unitCount));
-                row.put("peakUnits", Integer.valueOf(RwHandles.teamPeakUnitsField.getInt(team)));
-                row.put("aiDifficulty", Integer.valueOf(RwHandles.teamAiDifficultyField.getInt(team)));
-                if (RwHandles.aiControllerClass.isInstance(team)) {
-                    row.put("aiBaseAccum", Float.valueOf(RwHandles.aiBaseAccumField.getFloat(team)));
-                    row.put("aiStratCooldown", Float.valueOf(RwHandles.aiStratCooldownField.getFloat(team)));
-                    row.put("aiStartDelay", Float.valueOf(RwHandles.aiStartDelayField.getFloat(team)));
-                    row.put("aiDefeated", Boolean.valueOf(RwHandles.aiDefeatedField.getBoolean(team)));
+                row.put("peakUnits", Integer.valueOf(
+                        sidecarReady ? SidecarHandles.teamPeakUnitsField.getInt(team) : unitCount));
+                row.put("aiDifficulty", Integer.valueOf(
+                        sidecarReady ? SidecarHandles.teamAiDifficultyField.getInt(team) : 0));
+                if (sidecarReady && SidecarHandles.aiControllerClass.isInstance(team)) {
+                    row.put("aiBaseAccum", Float.valueOf(SidecarHandles.aiBaseAccumField.getFloat(team)));
+                    row.put("aiStratCooldown", Float.valueOf(SidecarHandles.aiStratCooldownField.getFloat(team)));
+                    row.put("aiStartDelay", Float.valueOf(SidecarHandles.aiStartDelayField.getFloat(team)));
+                    row.put("aiDefeated", Boolean.valueOf(SidecarHandles.aiDefeatedField.getBoolean(team)));
                 }
                 result.add(row);
             }
@@ -459,17 +500,17 @@ final class TelemetryBridge {
 
     private static Map<Integer, Integer> countLiveUnitsByTeam() throws Throwable {
         Map<Integer, Integer> liveUnitCounts = new HashMap<Integer, Integer>();
-        Object liveObj = RwHandles.unitLiveListField.get(null);
+        Object liveObj = CommandHandles.unitLiveListField.get(null);
         if (!(liveObj instanceof Iterable)) {
             return liveUnitCounts;
         }
         for (Object u : (Iterable<?>) liveObj) {
-            if (u == null || !RwHandles.unitClass.isInstance(u) || RwHandles.unitIsDeadField.getBoolean(u)) {
+            if (u == null || !CommandHandles.unitClass.isInstance(u) || CommandHandles.unitIsDeadField.getBoolean(u)) {
                 continue;
             }
-            Object t = RwHandles.unitTeamField.get(u);
+            Object t = CommandHandles.unitTeamField.get(u);
             if (t != null) {
-                Integer tid = Integer.valueOf(RwHandles.teamIdField.getInt(t));
+                Integer tid = Integer.valueOf(CoreHandles.teamIdField.getInt(t));
                 Integer prev = liveUnitCounts.get(tid);
                 liveUnitCounts.put(tid, Integer.valueOf(prev == null ? 1 : prev.intValue() + 1));
             }
@@ -481,13 +522,14 @@ final class TelemetryBridge {
      * Captures read-only map bounds, camera viewport, and a compact downsampled terrain passability grid
      * from {@code GameMap} and {@code PathEngine}'s static {@code PathCostLayer} arrays.
      */
-    static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim) {
-        return captureMapTelemetry(engine, maxGridDim, false);
+    static Map<String, Object> captureMapTelemetry(SingleplayerSessionGuard guard, Object engine, int maxGridDim) {
+        return captureMapTelemetry(guard, engine, maxGridDim, false);
     }
 
-    static Map<String, Object> captureMapTelemetry(Object engine, int maxGridDim, boolean includeIntel) {
+    static Map<String, Object> captureMapTelemetry(
+            SingleplayerSessionGuard guard, Object engine, int maxGridDim, boolean includeIntel) {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
-        if (!RwHandles.initialized || engine == null || !EngineBridge.isInTasEligibleMatch(engine)) {
+        if (guard == null || !guard.isForEngine(engine) || !TelemetryHandles.isReady() || !CoreHandles.isReady()) {
             return out;
         }
         int capDim = Math.max(16, Math.min(maxGridDim > 0 ? maxGridDim : 96, 160));
@@ -500,12 +542,12 @@ final class TelemetryBridge {
             int tilesY = 0;
             int tileW = 20;
             int tileH = 20;
-            Object gameMap = RwHandles.gameMapField.get(engine);
+            Object gameMap = CoreHandles.gameMapField.get(engine);
             if (gameMap != null) {
-                tilesX = Math.max(0, RwHandles.mapWidthTilesField.getInt(gameMap));
-                tilesY = Math.max(0, RwHandles.mapHeightTilesField.getInt(gameMap));
-                tileW = Math.max(1, RwHandles.mapTileWidthField.getInt(gameMap));
-                tileH = Math.max(1, RwHandles.mapTileHeightField.getInt(gameMap));
+                tilesX = Math.max(0, TelemetryHandles.mapWidthTilesField.getInt(gameMap));
+                tilesY = Math.max(0, TelemetryHandles.mapHeightTilesField.getInt(gameMap));
+                tileW = Math.max(1, TelemetryHandles.mapTileWidthField.getInt(gameMap));
+                tileH = Math.max(1, TelemetryHandles.mapTileHeightField.getInt(gameMap));
             }
             float worldW = (float) (tilesX * tileW);
             float worldH = (float) (tilesY * tileH);
@@ -517,19 +559,19 @@ final class TelemetryBridge {
             out.put("worldHeight", Float.valueOf(worldH));
 
             Map<String, Object> cam = new LinkedHashMap<String, Object>();
-            cam.put("x", Float.valueOf(RwHandles.cameraXField.getFloat(engine)));
-            cam.put("y", Float.valueOf(RwHandles.cameraYField.getFloat(engine)));
-            cam.put("snapX", Float.valueOf(RwHandles.cameraSnapXField.getFloat(engine)));
-            cam.put("snapY", Float.valueOf(RwHandles.cameraSnapYField.getFloat(engine)));
-            cam.put("zoom", Float.valueOf(RwHandles.cameraZoomField.getFloat(engine)));
-            cam.put("effectiveZoom", Float.valueOf(RwHandles.cameraEffZoomField.getFloat(engine)));
-            cam.put("viewWorldW", Float.valueOf(RwHandles.cameraViewWorldWField.getFloat(engine)));
-            cam.put("viewWorldH", Float.valueOf(RwHandles.cameraViewWorldHField.getFloat(engine)));
+            cam.put("x", Float.valueOf(CoreHandles.cameraXField.getFloat(engine)));
+            cam.put("y", Float.valueOf(CoreHandles.cameraYField.getFloat(engine)));
+            cam.put("snapX", Float.valueOf(CoreHandles.cameraSnapXField.getFloat(engine)));
+            cam.put("snapY", Float.valueOf(CoreHandles.cameraSnapYField.getFloat(engine)));
+            cam.put("zoom", Float.valueOf(CoreHandles.cameraZoomField.getFloat(engine)));
+            cam.put("effectiveZoom", Float.valueOf(CoreHandles.cameraEffZoomField.getFloat(engine)));
+            cam.put("viewWorldW", Float.valueOf(CoreHandles.cameraViewWorldWField.getFloat(engine)));
+            cam.put("viewWorldH", Float.valueOf(CoreHandles.cameraViewWorldHField.getFloat(engine)));
             out.put("camera", cam);
 
             populateTerrainGrid(engine, tilesX, tilesY, capDim, out);
-            if (includeIntel) {
-                IntelTelemetryBridge.populateMapIntel(engine, gameMap, tilesX, tilesY, tileW, tileH, out);
+            if (includeIntel && IntelHandles.isReady()) {
+                IntelTelemetryBridge.populateMapIntel(guard, engine, gameMap, tilesX, tilesY, tileW, tileH, out);
             }
         } catch (Throwable t) {
             TasLogger.error("captureMapTelemetry failed", t);
@@ -543,14 +585,20 @@ final class TelemetryBridge {
             int tilesY,
             int capDim,
             Map<String, Object> out) throws Throwable {
-        Object pathEngine = RwHandles.pathEngineField.get(engine);
+        if (!SidecarHandles.isReady()) {
+            out.put("gridW", Integer.valueOf(0));
+            out.put("gridH", Integer.valueOf(0));
+            out.put("terrain", "");
+            return;
+        }
+        Object pathEngine = CoreHandles.pathEngineField.get(engine);
         if (pathEngine == null || tilesX <= 0 || tilesY <= 0) {
             out.put("gridW", Integer.valueOf(0));
             out.put("gridH", Integer.valueOf(0));
             out.put("terrain", "");
             return;
         }
-        Object layersObj = RwHandles.pathCostLayersField.get(pathEngine);
+        Object layersObj = SidecarHandles.pathCostLayersField.get(pathEngine);
         if (layersObj == null || !layersObj.getClass().isArray()) {
             out.put("gridW", Integer.valueOf(0));
             out.put("gridH", Integer.valueOf(0));
@@ -568,17 +616,17 @@ final class TelemetryBridge {
             if (layer == null) {
                 continue;
             }
-            Object mt = RwHandles.pathLayerMovementTypeField.get(layer);
+            Object mt = SidecarHandles.pathLayerMovementTypeField.get(layer);
             if (!(mt instanceof Enum)) {
                 continue;
             }
             int ord = ((Enum<?>) mt).ordinal();
-            byte[] arr = (byte[]) RwHandles.pathLayerTerrainField.get(layer);
+            byte[] arr = (byte[]) TelemetryHandles.pathLayerTerrainField.get(layer);
             if (arr == null) {
                 continue;
             }
-            int lw = RwHandles.pathLayerWidthField.getInt(layer);
-            int lh = RwHandles.pathLayerHeightField.getInt(layer);
+            int lw = TelemetryHandles.pathLayerWidthField.getInt(layer);
+            int lh = TelemetryHandles.pathLayerHeightField.getInt(layer);
             if (lw > 0 && lh > 0 && arr.length >= lw * lh) {
                 srcW = lw;
                 srcH = lh;
@@ -632,31 +680,34 @@ final class TelemetryBridge {
      * by each newly observed live unit type (e.g. {@code landFactory -> [u_hoverTank, u_scout, ...]}).
      * Never mutates engine state.
      */
-    static void captureSupportedActionsByUnitType(Object engine, Map<String, Set<String>> cache) {
-        if (!RwHandles.initialized || engine == null || cache == null
-                || !EngineBridge.isInTasEligibleMatch(engine)) {
+    static void captureSupportedActionsByUnitType(
+            SingleplayerSessionGuard guard, Object engine, Map<String, Set<String>> cache) {
+        if (guard == null
+                || !guard.isForEngine(engine)
+                || cache == null
+                || !CommandHandles.isReady()) {
             return;
         }
         try {
-            Object unitList = RwHandles.unitLiveListField.get(null);
+            Object unitList = CommandHandles.unitLiveListField.get(null);
             if (!(unitList instanceof List)) {
                 return;
             }
             List<?> units = (List<?>) unitList;
             for (int i = 0; i < units.size(); i++) {
                 Object u = units.get(i);
-                if (u == null || RwHandles.unitIsDeadField.getBoolean(u)) {
+                if (u == null || CommandHandles.unitIsDeadField.getBoolean(u)) {
                     continue;
                 }
-                Object uTypeObj = RwHandles.unitGetTypeMethod.invoke(u);
+                Object uTypeObj = CommandHandles.unitGetTypeMethod.invoke(u);
                 String typeId = uTypeObj != null
-                        ? String.valueOf(RwHandles.unitTypeIdMethod.invoke(uTypeObj))
+                        ? String.valueOf(CommandHandles.unitTypeIdMethod.invoke(uTypeObj))
                         : null;
                 if (typeId == null || typeId.isEmpty() || cache.containsKey(typeId)) {
                     continue;
                 }
                 Set<String> supported = new HashSet<String>();
-                Object actionsObj = RwHandles.unitGetActionsMethod.invoke(u);
+                Object actionsObj = CommandHandles.unitGetActionsMethod.invoke(u);
                 if (actionsObj instanceof List) {
                     List<?> actions = (List<?>) actionsObj;
                     for (int a = 0; a < actions.size(); a++) {
@@ -664,9 +715,9 @@ final class TelemetryBridge {
                         if (act == null) {
                             continue;
                         }
-                        Object aidObj = RwHandles.actionGetIdMethod.invoke(act);
+                        Object aidObj = CommandHandles.actionGetIdMethod.invoke(act);
                         if (aidObj != null) {
-                            Object raw = RwHandles.actionIdValueMethod.invoke(aidObj);
+                            Object raw = CommandHandles.actionIdValueMethod.invoke(aidObj);
                             String norm = TasCommand.normalizeActionId(raw != null ? raw.toString() : null);
                             if (norm != null) {
                                 supported.add(norm);
@@ -677,6 +728,7 @@ final class TelemetryBridge {
                 cache.put(typeId, supported);
             }
         } catch (Throwable ignored) {
+            // Best-effort read-only unit action discovery.
         }
     }
 }

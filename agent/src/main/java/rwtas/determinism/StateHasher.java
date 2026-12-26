@@ -1,6 +1,7 @@
 package rwtas.determinism;
 
 import rwtas.bridge.EngineBridge;
+import rwtas.savestate.SavestateSidecar;
 
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
@@ -8,7 +9,8 @@ import java.security.NoSuchAlgorithmException;
 
 /**
  * Computes reproducible SHA-256 state hashes from RW's in-RAM GameSaver stream plus
- * deterministic TAS sidecar metadata for Section 6 verification checks.
+ * deterministic TAS sidecar metadata (including full {@link SavestateSidecar} digest)
+ * for Section 6 verification checks.
  */
 public final class StateHasher {
 
@@ -27,21 +29,13 @@ public final class StateHasher {
         long rngCalls = rng != null ? rng.getCallCount() : 0L;
 
         byte[] saveBytes = EngineBridge.captureInMemorySaveBytes(engine, true);
+        if (saveBytes == null) {
+            saveBytes = new byte[0];
+        }
         String saveSha256 = sha256Hex(saveBytes);
-
-        // Combined hash binds GameSaver state + non-serialized sidecar counters.
-        MessageDigest md = newSha256();
-        ByteBuffer header = ByteBuffer.allocate(40);
-        header.putInt(tick);
-        header.putInt(igtMs);
-        header.putInt(seed);
-        header.putInt(corpseCounter);
-        header.putLong(replayChecksum);
-        header.putLong(rngState);
-        header.putLong(rngCalls);
-        md.update(header.array());
-        md.update(saveBytes);
-        String combinedSha256 = toHex(md.digest());
+        SavestateSidecar sidecar = engine != null ? EngineBridge.captureSidecar(engine, rng) : null;
+        String combinedSha256 = computeCombinedSha256(
+                tick, igtMs, seed, corpseCounter, replayChecksum, rngState, rngCalls, saveBytes, sidecar);
 
         return new Snapshot(
                 tick,
@@ -54,6 +48,42 @@ public final class StateHasher {
                 saveBytes.length,
                 saveSha256,
                 combinedSha256);
+    }
+
+    /**
+     * Pure deterministic hash combiner binding scalar tick/seed/RNG metadata, serialized
+     * {@code GameSaver} bytes, and the full {@link SavestateSidecar} digest (when non-null).
+     */
+    public static String computeCombinedSha256(
+            int tick,
+            int igtMs,
+            int seed,
+            int corpseCounter,
+            long replayChecksum,
+            long rngState,
+            long rngCalls,
+            byte[] saveBytes,
+            SavestateSidecar sidecar) {
+        MessageDigest md = newSha256();
+        ByteBuffer header = ByteBuffer.allocate(40);
+        header.putInt(tick);
+        header.putInt(igtMs);
+        header.putInt(seed);
+        header.putInt(corpseCounter);
+        header.putLong(replayChecksum);
+        header.putLong(rngState);
+        header.putLong(rngCalls);
+        md.update(header.array());
+        if (saveBytes != null && saveBytes.length > 0) {
+            md.update(saveBytes);
+        }
+        if (sidecar != null) {
+            md.update((byte) 1);
+            md.update(sidecar.computeSha256Digest());
+        } else {
+            md.update((byte) 0);
+        }
+        return toHex(md.digest());
     }
 
     public static String sha256Hex(byte[] data) {

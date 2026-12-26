@@ -548,8 +548,15 @@ public final class SavestateManager {
                 runtime.getReplayExporter().abortExport("savestate_loaded");
             }
             if (runtime.getUnitTrailBuffer().isEnabled()) {
-                runtime.getUnitTrailBuffer().pruneAfterTick(
-                        state.getTick(), EngineBridge.captureUnitTrailSamples(engine));
+                if (runtime.isTrialMode()) {
+                    if (runtime.getUnitTrailBuffer().getTotalPoints() > 0
+                            || runtime.getUnitTrailBuffer().getEventCount() > 0) {
+                        runtime.getUnitTrailBuffer().pruneAfterTick(state.getTick(), null);
+                    }
+                } else {
+                    runtime.getUnitTrailBuffer().pruneAfterTick(
+                            state.getTick(), EngineBridge.captureUnitTrailSamples(engine));
+                }
             }
             runtime.getMovieManager().onSavestateLoaded(engine, state.getTick(), runtime, preserveMovie);
         }
@@ -570,8 +577,20 @@ public final class SavestateManager {
      * on an exact tick boundary with zero step accumulator). When {@code preserveFutureGreenzone}
      * is {@code false}, prunes stale future Greenzone snapshots when branching after a reload;
      * when {@code true} (non-destructive TAStudio seek), preserves valid future snapshots.
+     * Auto-Greenzone capture is skipped while {@link TasRuntime#isTrialMode()} is active.
      */
     public void onAfterSimTick(Object engine, TasRng rng, boolean preserveFutureGreenzone) {
+        onAfterSimTick(engine, rng, preserveFutureGreenzone, TasRuntime.isCurrentlyTrialMode());
+    }
+
+    /**
+     * Called immediately after each single simulation tick completes (outside {@code inSimTick},
+     * on an exact tick boundary with zero step accumulator). When {@code skipAutoCapture} is
+     * {@code true} (e.g. during lightweight {@code trialMode} sweeps), skips throwaway auto-Greenzone
+     * capture while still pruning stale future snapshots on non-preserving branches.
+     */
+    public void onAfterSimTick(
+            Object engine, TasRng rng, boolean preserveFutureGreenzone, boolean skipAutoCapture) {
         if (engine == null || restoringSavestate || !accessor.isTasEligibleMatch(engine)) {
             return;
         }
@@ -582,7 +601,7 @@ public final class SavestateManager {
                 greenzone.truncateAtOrAfter(tick);
             }
         }
-        if (greenzone.shouldAutoCapture(tick) && greenzone.getExact(tick) == null) {
+        if (!skipAutoCapture && greenzone.shouldAutoCapture(tick) && greenzone.getExact(tick) == null) {
             Savestate snap = captureNow(engine, rng);
             if (snap != null) {
                 greenzone.record(snap);

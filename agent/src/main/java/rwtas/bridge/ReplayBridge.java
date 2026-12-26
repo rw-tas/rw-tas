@@ -30,53 +30,58 @@ final class ReplayBridge {
     }
 
     static Object createReplayOutputStream(DataOutputStream dataOut) throws IOException {
-        if (!RwHandles.initialized || dataOut == null) {
+        if (!ReplayHandles.isReady() || dataOut == null) {
             throw new IOException("EngineBridge not initialized for replay stream creation");
         }
         try {
-            return RwHandles.outStreamDataCtor.newInstance(dataOut);
+            return ReplayHandles.outStreamDataCtor.newInstance(dataOut);
         } catch (Throwable t) {
             throw new IOException("Failed to construct RW GameOutputStream: " + t.getMessage(), t);
         }
     }
 
     static int writeReplayHeaderAndTickZeroSave(Object outStream, Object engine, int aiDifficulty) throws IOException {
-        if (!RwHandles.initialized || outStream == null || engine == null) {
+        if (!CoreHandles.isReady()
+                || !ReplayHandles.isReady()
+                || !SidecarHandles.isReady()
+                || outStream == null
+                || engine == null) {
             throw new IOException("EngineBridge not ready to write replay header/gamesave");
         }
         try {
-            int gameCode = ((Integer) RwHandles.engineGameCodeMethod.invoke(engine, Boolean.TRUE)).intValue();
+            int gameCode = ((Integer) CoreHandles.engineGameCodeMethod.invoke(engine, Boolean.TRUE)).intValue();
             String versionStr = CommandBridge.getRwVersionString(engine);
-            boolean isDemo = RwHandles.isDemoField.getBoolean(engine);
+            boolean isDemo = CoreHandles.isDemoField.getBoolean(engine);
 
-            RwHandles.outStreamWriteUtfMethod.invoke(outStream, "rustedWarfareReplay");
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(gameCode));
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(MovieHeader.RW_115_SAVE_VERSION));
-            RwHandles.outStreamWriteUtfMethod.invoke(outStream, versionStr);
-            RwHandles.outStreamWriteBoolMethod.invoke(outStream, Boolean.valueOf(isDemo));
+            ReplayHandles.outStreamWriteUtfMethod.invoke(outStream, "rustedWarfareReplay");
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(gameCode));
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(MovieHeader.RW_115_SAVE_VERSION));
+            ReplayHandles.outStreamWriteUtfMethod.invoke(outStream, versionStr);
+            ReplayHandles.outStreamWriteBoolMethod.invoke(outStream, Boolean.valueOf(isDemo));
 
-            Object saver = RwHandles.gameSaverField.get(engine);
+            Object saver = CoreHandles.gameSaverField.get(engine);
             if (saver == null) {
                 throw new IOException("GameSaver instance is null");
             }
-            Object net = RwHandles.netEngineField.get(engine);
-            Object setup = net != null ? RwHandles.netGameSetupField.get(net) : null;
-            Object mission = RwHandles.missionEngineField.get(engine);
-            Object gameMap = RwHandles.gameMapField.get(engine);
+            Object net = CoreHandles.netEngineField.get(engine);
+            Object setup = net != null ? CoreHandles.netGameSetupField.get(net) : null;
+            Object mission = CoreHandles.missionEngineField.get(engine);
+            Object gameMap = CoreHandles.gameMapField.get(engine);
 
-            boolean prevUseSpRules = net != null && RwHandles.netUseSpRulesField.getBoolean(net);
-            int prevSetupSeed = setup != null ? RwHandles.setupSeedField.getInt(setup) : 0;
-            int prevSetupDiff = setup != null ? RwHandles.setupAiDifficultyField.getInt(setup) : 0;
-            int prevSetupFogMode = setup != null ? RwHandles.setupFogModeField.getInt(setup) : 2;
-            boolean prevSetupRevealed = setup != null && RwHandles.setupRevealedMapField.getBoolean(setup);
-            boolean prevBriefingPending = mission != null && RwHandles.missionBriefingPendingField.getBoolean(mission);
-            boolean emitMissionResync = mission != null && !RwHandles.missionIsSkirmishField.getBoolean(mission);
+            boolean prevUseSpRules = net != null && CoreHandles.netUseSpRulesField.getBoolean(net);
+            int prevSetupSeed = setup != null ? CoreHandles.setupSeedField.getInt(setup) : 0;
+            int prevSetupDiff = setup != null ? CoreHandles.setupAiDifficultyField.getInt(setup) : 0;
+            int prevSetupFogMode = setup != null ? CoreHandles.setupFogModeField.getInt(setup) : 2;
+            boolean prevSetupRevealed = setup != null && CoreHandles.setupRevealedMapField.getBoolean(setup);
+            boolean prevBriefingPending =
+                    mission != null && CoreHandles.missionBriefingPendingField.getBoolean(mission);
+            boolean emitMissionResync = mission != null && !ReplayHandles.missionIsSkirmishField.getBoolean(mission);
 
             try {
                 applyTickZeroExportSetup(engine, net, setup, gameMap, mission, aiDifficulty);
-                RwHandles.outStreamStartBlockMethod.invoke(outStream, "gamesave");
-                RwHandles.saverWriteStreamMethod.invoke(saver, outStream);
-                RwHandles.outStreamEndBlockMethod.invoke(outStream, "gamesave");
+                ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "gamesave");
+                SidecarHandles.saverWriteStreamMethod.invoke(saver, outStream);
+                ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "gamesave");
 
                 if (emitMissionResync) {
                     writeMissionResyncBlock(outStream, engine, saver);
@@ -85,16 +90,16 @@ final class ReplayBridge {
                 return 0;
             } finally {
                 if (net != null) {
-                    RwHandles.netUseSpRulesField.setBoolean(net, prevUseSpRules);
+                    CoreHandles.netUseSpRulesField.setBoolean(net, prevUseSpRules);
                 }
                 if (setup != null) {
-                    RwHandles.setupSeedField.setInt(setup, prevSetupSeed);
-                    RwHandles.setupAiDifficultyField.setInt(setup, prevSetupDiff);
-                    RwHandles.setupFogModeField.setInt(setup, prevSetupFogMode);
-                    RwHandles.setupRevealedMapField.setBoolean(setup, prevSetupRevealed);
+                    CoreHandles.setupSeedField.setInt(setup, prevSetupSeed);
+                    CoreHandles.setupAiDifficultyField.setInt(setup, prevSetupDiff);
+                    CoreHandles.setupFogModeField.setInt(setup, prevSetupFogMode);
+                    CoreHandles.setupRevealedMapField.setBoolean(setup, prevSetupRevealed);
                 }
                 if (mission != null) {
-                    RwHandles.missionBriefingPendingField.setBoolean(mission, prevBriefingPending);
+                    CoreHandles.missionBriefingPendingField.setBoolean(mission, prevBriefingPending);
                 }
             }
         } catch (IOException ioe) {
@@ -112,81 +117,81 @@ final class ReplayBridge {
             Object mission,
             int aiDifficulty) throws Throwable {
         if (setup != null) {
-            RwHandles.setupSeedField.setInt(setup, RwHandles.globalSeedField.getInt(engine));
-            RwHandles.setupAiDifficultyField.setInt(setup, aiDifficulty);
-            if (gameMap != null) {
-                boolean fogE = RwHandles.mapFogEnabledField.getBoolean(gameMap);
-                boolean fogF = RwHandles.mapFogLosField.getBoolean(gameMap);
-                boolean fogG = RwHandles.mapFogRevealedField.getBoolean(gameMap);
+            CoreHandles.setupSeedField.setInt(setup, CoreHandles.globalSeedField.getInt(engine));
+            CoreHandles.setupAiDifficultyField.setInt(setup, aiDifficulty);
+            if (gameMap != null && TelemetryHandles.isReady()) {
+                boolean fogE = TelemetryHandles.mapFogEnabledField.getBoolean(gameMap);
+                boolean fogF = TelemetryHandles.mapFogLosField.getBoolean(gameMap);
+                boolean fogG = TelemetryHandles.mapFogRevealedField.getBoolean(gameMap);
                 int fogMode = !fogE ? 0 : (fogF ? 2 : 1);
-                RwHandles.setupFogModeField.setInt(setup, fogMode);
-                RwHandles.setupRevealedMapField.setBoolean(setup, fogG);
+                CoreHandles.setupFogModeField.setInt(setup, fogMode);
+                CoreHandles.setupRevealedMapField.setBoolean(setup, fogG);
             }
         }
         if (net != null) {
-            RwHandles.netUseSpRulesField.setBoolean(net, true);
+            CoreHandles.netUseSpRulesField.setBoolean(net, true);
         }
         if (mission != null) {
-            RwHandles.missionBriefingPendingField.setBoolean(mission, false);
+            CoreHandles.missionBriefingPendingField.setBoolean(mission, false);
         }
     }
 
     private static void writeMissionResyncBlock(Object outStream, Object engine, Object saver) throws Throwable {
-        Object tempStream = RwHandles.outStreamCtor.newInstance();
-        RwHandles.saverWriteStreamMethod.invoke(saver, tempStream);
-        RwHandles.outStreamFlushMethod.invoke(tempStream);
-        byte[] saveBytes = (byte[]) RwHandles.outStreamToBytesMethod.invoke(tempStream);
+        Object tempStream = SidecarHandles.outStreamCtor.newInstance();
+        SidecarHandles.saverWriteStreamMethod.invoke(saver, tempStream);
+        ReplayHandles.outStreamFlushMethod.invoke(tempStream);
+        byte[] saveBytes = (byte[]) SidecarHandles.outStreamToBytesMethod.invoke(tempStream);
 
-        int startTick = RwHandles.tickField.getInt(engine);
-        int startIgtMs = RwHandles.igtMsField.getInt(engine);
+        int startTick = EngineBridge.getTick(engine);
+        int startIgtMs = CoreHandles.igtMsField.getInt(engine);
         float stepRate = EngineBridge.getLockstepDt(engine);
 
-        RwHandles.outStreamStartBlockMethod.invoke(outStream, "resync");
-        RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(startTick));
-        RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(startTick));
-        RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(startIgtMs));
-        RwHandles.outStreamWriteFloatMethod.invoke(outStream, Float.valueOf(stepRate));
-        RwHandles.outStreamWriteFloatMethod.invoke(outStream, Float.valueOf(0.0f));
-        RwHandles.outStreamWriteBytesMethod.invoke(outStream, saveBytes);
-        RwHandles.outStreamEndBlockMethod.invoke(outStream, "resync");
+        ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "resync");
+        ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(startTick));
+        ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(startTick));
+        ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(startIgtMs));
+        ReplayHandles.outStreamWriteFloatMethod.invoke(outStream, Float.valueOf(stepRate));
+        ReplayHandles.outStreamWriteFloatMethod.invoke(outStream, Float.valueOf(0.0f));
+        ReplayHandles.outStreamWriteBytesMethod.invoke(outStream, saveBytes);
+        ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "resync");
     }
 
     static void writeReplayCommandBlock(Object outStream, int tick, Object rwCommand) throws IOException {
-        if (!RwHandles.initialized || outStream == null || rwCommand == null) {
+        if (!ReplayHandles.isReady() || !CommandHandles.isReady() || outStream == null || rwCommand == null) {
             throw new IOException("Invalid arguments for writeReplayCommandBlock");
         }
         try {
-            RwHandles.outStreamStartBlockMethod.invoke(outStream, "rc");
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(tick));
-            RwHandles.cmdWriteStreamMethod.invoke(rwCommand, outStream);
-            RwHandles.outStreamEndBlockMethod.invoke(outStream, "rc");
+            ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "rc");
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(tick));
+            CommandHandles.cmdWriteStreamMethod.invoke(rwCommand, outStream);
+            ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "rc");
         } catch (Throwable t) {
             throw new IOException("Failed to write .replay 'rc' block at T" + tick + ": " + t.getMessage(), t);
         }
     }
 
     static void writeReplayChecksumBlock(Object outStream, int tick, long checksum) throws IOException {
-        if (!RwHandles.initialized || outStream == null) {
+        if (!ReplayHandles.isReady() || outStream == null) {
             throw new IOException("Invalid arguments for writeReplayChecksumBlock");
         }
         try {
-            RwHandles.outStreamStartBlockMethod.invoke(outStream, "cs");
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(tick));
-            RwHandles.outStreamWriteLongMethod.invoke(outStream, Long.valueOf(checksum));
-            RwHandles.outStreamEndBlockMethod.invoke(outStream, "cs");
+            ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "cs");
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(tick));
+            ReplayHandles.outStreamWriteLongMethod.invoke(outStream, Long.valueOf(checksum));
+            ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "cs");
         } catch (Throwable t) {
             throw new IOException("Failed to write .replay 'cs' block at T" + tick + ": " + t.getMessage(), t);
         }
     }
 
     static void writeReplayWaitBlock(Object outStream, int targetTick) throws IOException {
-        if (!RwHandles.initialized || outStream == null) {
+        if (!ReplayHandles.isReady() || outStream == null) {
             throw new IOException("Invalid arguments for writeReplayWaitBlock");
         }
         try {
-            RwHandles.outStreamStartBlockMethod.invoke(outStream, "wait");
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(targetTick));
-            RwHandles.outStreamEndBlockMethod.invoke(outStream, "wait");
+            ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "wait");
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(targetTick));
+            ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "wait");
         } catch (Throwable t) {
             throw new IOException("Failed to write .replay 'wait' block at T" + targetTick + ": " + t.getMessage(), t);
         }
@@ -198,50 +203,50 @@ final class ReplayBridge {
             int endIgtMs,
             int commandCount,
             int resyncCount) throws IOException {
-        if (!RwHandles.initialized || outStream == null) {
+        if (!ReplayHandles.isReady() || outStream == null) {
             throw new IOException("Invalid arguments for writeReplayEndAndMetaData");
         }
         try {
-            RwHandles.outStreamStartBlockMethod.invoke(outStream, "end");
-            RwHandles.outStreamEndBlockMethod.invoke(outStream, "end");
+            ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "end");
+            ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "end");
 
-            RwHandles.outStreamStartBlockMethod.invoke(outStream, "endReplayMetaData");
-            RwHandles.outStreamWriteByteMethod.invoke(outStream, Integer.valueOf(0));
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(endTick));
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(endIgtMs));
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(commandCount));
-            RwHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(resyncCount));
+            ReplayHandles.outStreamStartBlockMethod.invoke(outStream, "endReplayMetaData");
+            ReplayHandles.outStreamWriteByteMethod.invoke(outStream, Integer.valueOf(0));
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(endTick));
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(endIgtMs));
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(commandCount));
+            ReplayHandles.outStreamWriteIntMethod.invoke(outStream, Integer.valueOf(resyncCount));
             String metaJson = "{frames:" + endTick
                     + ",time:" + endIgtMs
                     + ",commandCount:" + commandCount
                     + ",resyncCount:" + resyncCount + "}";
-            RwHandles.outStreamWriteUtfMethod.invoke(outStream, metaJson);
-            RwHandles.outStreamEndBlockMethod.invoke(outStream, "endReplayMetaData");
-            RwHandles.outStreamFlushMethod.invoke(outStream);
+            ReplayHandles.outStreamWriteUtfMethod.invoke(outStream, metaJson);
+            ReplayHandles.outStreamEndBlockMethod.invoke(outStream, "endReplayMetaData");
+            ReplayHandles.outStreamFlushMethod.invoke(outStream);
         } catch (Throwable t) {
             throw new IOException("Failed to write .replay footer: " + t.getMessage(), t);
         }
     }
 
     static int getReplayDesyncCount(Object engine) {
-        if (!RwHandles.initialized || engine == null) {
+        if (!CoreHandles.isReady() || !ReplayHandles.isReady() || engine == null) {
             return 0;
         }
         try {
-            Object replay = RwHandles.replayEngineField.get(engine);
-            return replay != null ? RwHandles.replayDesyncCountField.getInt(replay) : 0;
+            Object replay = CoreHandles.replayEngineField.get(engine);
+            return replay != null ? ReplayHandles.replayDesyncCountField.getInt(replay) : 0;
         } catch (Throwable t) {
             return 0;
         }
     }
 
     static boolean isReplayHasGameSetup(Object engine) {
-        if (!RwHandles.initialized || engine == null) {
+        if (!CoreHandles.isReady() || !ReplayHandles.isReady() || engine == null) {
             return false;
         }
         try {
-            Object replay = RwHandles.replayEngineField.get(engine);
-            return replay != null && RwHandles.replayHasGameSetupField.getBoolean(replay);
+            Object replay = CoreHandles.replayEngineField.get(engine);
+            return replay != null && ReplayHandles.replayHasGameSetupField.getBoolean(replay);
         } catch (Throwable t) {
             return false;
         }
@@ -256,17 +261,21 @@ final class ReplayBridge {
             Integer filterTeamOverride,
             boolean includeAllTeams,
             boolean includeSystemCommands) throws IOException {
-        if (!RwHandles.initialized) {
+        if (!CoreHandles.isReady()
+                || !ReplayHandles.isReady()
+                || !CommandHandles.isReady()
+                || !SidecarHandles.isReady()) {
             throw new IOException("EngineBridge not initialized for .replay parsing");
         }
         if (replayFile == null || !replayFile.isFile()) {
-            throw new IOException("Replay file not found: " + (replayFile != null ? replayFile.getPath() : "null"));
+            throw new IOException(
+                    "Replay file not found: " + (replayFile != null ? replayFile.getPath() : "null"));
         }
 
         try (FileInputStream fis = new FileInputStream(replayFile);
              BufferedInputStream bis = new BufferedInputStream(fis, 32768);
              DataInputStream dis = new DataInputStream(bis)) {
-            Object in = RwHandles.inStreamDataCtor.newInstance(dis);
+            Object in = ReplayHandles.inStreamDataCtor.newInstance(dis);
 
             String magic = readUtf(in);
             if (!"rustedWarfareReplay".equals(magic)) {
@@ -509,11 +518,11 @@ final class ReplayBridge {
                     }
                     if (hasSetup) {
                         readByte(in); // network setup version byte
-                        Object setupObj = RwHandles.gameSetupCtor.newInstance();
-                        RwHandles.gameSetupReadStreamMethod.invoke(setupObj, in);
+                        Object setupObj = ReplayHandles.gameSetupCtor.newInstance();
+                        ReplayHandles.gameSetupReadStreamMethod.invoke(setupObj, in);
                         meta.hasGameSetup = true;
-                        meta.initialSeed = RwHandles.setupSeedField.getInt(setupObj);
-                        meta.aiDifficulty = RwHandles.setupAiDifficultyField.getInt(setupObj);
+                        meta.initialSeed = CoreHandles.setupSeedField.getInt(setupObj);
+                        meta.aiDifficulty = CoreHandles.setupAiDifficultyField.getInt(setupObj);
                         readInt(in); // l.bB
                         readInt(in); // l.bC
                     }
@@ -527,7 +536,7 @@ final class ReplayBridge {
             // Best-effort read of mode (campaign vs skirmish), initial IGT, sandbox flag & team metadata
             try {
                 if (innerVer >= 72 && readBool(in)) {
-                    RwHandles.inStreamReadSubStreamMethod.invoke(in); // remote map stream
+                    ReplayHandles.inStreamReadSubStreamMethod.invoke(in); // remote map stream
                 }
                 meta.initialIgtMs = readInt(in); // l.by (IGT ms)
                 readFloat(in); // camera X
@@ -699,8 +708,8 @@ final class ReplayBridge {
             int teamId = readByte(in);
             TasWaypoint wp = null;
             if (readBool(in)) {
-                Object rwWp = RwHandles.waypointCtor.newInstance();
-                RwHandles.wpReadStreamMethod.invoke(rwWp, in);
+                Object rwWp = CommandHandles.waypointCtor.newInstance();
+                ReplayHandles.wpReadStreamMethod.invoke(rwWp, in);
                 wp = CommandBridge.captureWaypoint(rwWp);
             }
             boolean addToQueue = readBool(in);
@@ -708,7 +717,7 @@ final class ReplayBridge {
             int legacyActionInt = readInt(in);
             String actionId = TasCommand.normalizeActionId(String.valueOf(legacyActionInt));
 
-            Object atkEnum = readEnum(in, RwHandles.attackModeClass);
+            Object atkEnum = readEnum(in, CommandHandles.attackModeClass);
             String attackMode = (atkEnum instanceof Enum) ? ((Enum<?>) atkEnum).name() : null;
 
             Float rallyX = null;
@@ -802,7 +811,7 @@ final class ReplayBridge {
         readFloat(in); // e
         readFloat(in); // f
         readInt(in); // g
-        readEnum(in, RwHandles.movementTypeClass); // h
+        readEnum(in, SidecarHandles.movementTypeClass); // h
         if (readBool(in) && readBool(in)) {
             startBlockComp(in, "p", true);
             endBlock(in, "p");
@@ -811,7 +820,7 @@ final class ReplayBridge {
 
     private static String readNextBlockOrNull(Object in) throws Throwable {
         try {
-            Object v = RwHandles.inStreamNextBlockMethod.invoke(in);
+            Object v = ReplayHandles.inStreamNextBlockMethod.invoke(in);
             return v != null ? v.toString() : null;
         } catch (InvocationTargetException ite) {
             if (ite.getCause() instanceof EOFException) {
@@ -822,59 +831,59 @@ final class ReplayBridge {
     }
 
     private static void setStreamVersion(Object in, int version) throws Throwable {
-        RwHandles.inStreamSetVersionMethod.invoke(in, Integer.valueOf(version));
+        ReplayHandles.inStreamSetVersionMethod.invoke(in, Integer.valueOf(version));
     }
 
     private static int getStreamVersion(Object in) throws Throwable {
-        return ((Integer) RwHandles.inStreamGetVersionMethod.invoke(in)).intValue();
+        return ((Integer) ReplayHandles.inStreamGetVersionMethod.invoke(in)).intValue();
     }
 
     private static byte readByte(Object in) throws Throwable {
-        return ((Byte) RwHandles.inStreamReadByteMethod.invoke(in)).byteValue();
+        return ((Byte) ReplayHandles.inStreamReadByteMethod.invoke(in)).byteValue();
     }
 
     private static boolean readBool(Object in) throws Throwable {
-        return ((Boolean) RwHandles.inStreamReadBoolMethod.invoke(in)).booleanValue();
+        return ((Boolean) ReplayHandles.inStreamReadBoolMethod.invoke(in)).booleanValue();
     }
 
     private static int readInt(Object in) throws Throwable {
-        return ((Integer) RwHandles.inStreamReadIntMethod.invoke(in)).intValue();
+        return ((Integer) ReplayHandles.inStreamReadIntMethod.invoke(in)).intValue();
     }
 
     private static short readShort(Object in) throws Throwable {
-        return ((Short) RwHandles.inStreamReadShortMethod.invoke(in)).shortValue();
+        return ((Short) ReplayHandles.inStreamReadShortMethod.invoke(in)).shortValue();
     }
 
     private static float readFloat(Object in) throws Throwable {
-        return ((Float) RwHandles.inStreamReadFloatMethod.invoke(in)).floatValue();
+        return ((Float) ReplayHandles.inStreamReadFloatMethod.invoke(in)).floatValue();
     }
 
     private static long readLong(Object in) throws Throwable {
-        return ((Long) RwHandles.inStreamReadLongMethod.invoke(in)).longValue();
+        return ((Long) ReplayHandles.inStreamReadLongMethod.invoke(in)).longValue();
     }
 
     private static long readUnitId(Object in) throws Throwable {
-        return ((Long) RwHandles.inStreamReadUnitIdMethod.invoke(in)).longValue();
+        return ((Long) ReplayHandles.inStreamReadUnitIdMethod.invoke(in)).longValue();
     }
 
     private static String readUtf(Object in) throws Throwable {
-        Object v = RwHandles.inStreamReadUtfMethod.invoke(in);
+        Object v = ReplayHandles.inStreamReadUtfMethod.invoke(in);
         return v != null ? v.toString() : "";
     }
 
     private static Object readEnum(Object in, Class<?> enumClass) throws Throwable {
-        return RwHandles.inStreamReadEnumMethod.invoke(in, enumClass);
+        return ReplayHandles.inStreamReadEnumMethod.invoke(in, enumClass);
     }
 
     private static void startBlock(Object in, String name) throws Throwable {
-        RwHandles.inStreamStartBlockMethod.invoke(in, name);
+        ReplayHandles.inStreamStartBlockMethod.invoke(in, name);
     }
 
     private static void startBlockComp(Object in, String name, boolean compressed) throws Throwable {
-        RwHandles.inStreamStartBlockCompMethod.invoke(in, name, Boolean.valueOf(compressed));
+        ReplayHandles.inStreamStartBlockCompMethod.invoke(in, name, Boolean.valueOf(compressed));
     }
 
     private static void endBlock(Object in, String name) throws Throwable {
-        RwHandles.inStreamEndBlockMethod.invoke(in, name);
+        ReplayHandles.inStreamEndBlockMethod.invoke(in, name);
     }
 }
