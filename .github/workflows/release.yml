@@ -56,8 +56,21 @@ jobs:
       - name: Build Java agent & run strict quality gates
         shell: pwsh
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          ./gradlew.bat build jacocoTestReport spotlessCheck --console=plain
+          $PSNativeCommandUseErrorActionPreference = $false
+          $maxAttempts = 3
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            Write-Host "Gradle build attempt $attempt/$maxAttempts..."
+            ./gradlew.bat build jacocoTestReport spotlessCheck --console=plain
+            if ($LASTEXITCODE -eq 0) {
+              exit 0
+            }
+            if ($attempt -lt $maxAttempts) {
+              $waitSec = $attempt * 20
+              Write-Warning "Gradle attempt $attempt failed (exit $LASTEXITCODE); retrying in ${waitSec}s (handles transient Maven Central 429s)..."
+              Start-Sleep -Seconds $waitSec
+            }
+          }
+          exit 1
 
       - name: Setup Official CPython 3.12 (with Tkinter)
         uses: actions/setup-python@v5
